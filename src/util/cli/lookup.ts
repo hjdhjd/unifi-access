@@ -2,7 +2,7 @@
  *
  * lookup.ts: Finding things in a connected client by what the operator typed - the one home for resolving a device, a door, or an official record by id or name.
  */
-import { AccessApiError, isHub, isReader } from "../../index.ts";
+import { AccessApiError, hubDoorScopes, isHub, isReader } from "../../index.ts";
 import type { AccessClient, AccessDevice, AccessHub, AccessStateDoor } from "../../index.ts";
 import { CliError } from "./shared.ts";
 
@@ -26,11 +26,11 @@ export interface DeviceResolution {
 }
 
 /**
- * Every device the CLI can address, as live handles: the modeled devices plus each Enterprise Access Hub port.
+ * Every device the CLI can address, as live handles: the modeled devices plus each door of every hub that drives several.
  *
- * The union is what makes the whole inventory reachable. A multi-door Enterprise hub appears in the device collection as one record, but each of its ports drives its
- * own door and carries its own identity and name, so a CLI that offered only the device collection could name the hub and never the doors it actually opens. Listing,
- * resolution, and commands all draw from this one set, so a device that can be named can also be commanded.
+ * The union is what makes the whole inventory reachable. A multi-door hub appears in the device collection as one record, but each of its doors is driven through
+ * its own port and carries its own identity and name, so a CLI that offered only the device collection could name the hub and never the doors it actually opens.
+ * Listing, resolution, and commands all draw from this one set, so a device that can be named can also be commanded.
  *
  * @param client - The connected client.
  *
@@ -47,9 +47,9 @@ export function allTargets(client: AccessClient): readonly AccessDevice[] {
  * The hub-capable handle behind one device, where the device has one.
  *
  * Both collections are consulted because a hub reaches a consumer two ways and neither alone is the whole set: single-door hardware is a hub in its own right,
- * while each port of a multi-port hub is an access point. A device that drives no door answers `undefined` from both, and so does a whole multi-port hub record,
- * which the registry mints no hub handle for on purpose - its ports are what address its doors. Every command that needs the hub behind a device resolves it
- * here, so the two-collection rule is stated once rather than at each caller.
+ * while each door of a multi-door hub is an access point. A device that drives no door answers `undefined` from both, and so does a whole multi-door hub record,
+ * which the registry mints no hub handle for on purpose - its access points are what address its doors. Every command that needs the hub behind a device resolves
+ * it here, so the two-collection rule is stated once rather than at each caller.
  *
  * @param client - The connected client.
  * @param id     - The device identifier.
@@ -182,9 +182,9 @@ export function findTarget(client: AccessClient, token: string): AccessDevice {
  * about any given door.
  *
  * `hub` is a door driven by a handle the client holds, which is every door on a client that read the topology and most doors on one seeded from the official
- * listings: the projection's own routed commands act on it. `door` is a door the state knows and no handle drives - an Enterprise Access Hub withheld from the hub
- * views for want of a topology to place it, or a controller that refused the device listing and censused the doors alone - so only the published API's
- * door-addressed surface can reach it.
+ * listings: the projection's own routed commands act on it. `door` is a door the state knows and no handle drives - a door of a hub a token-only census placed at
+ * the building, which binds no port the census carries, or a controller that refused the device listing and censused the doors alone - so only the published
+ * API's door-addressed surface can reach it.
  *
  * @category CLI
  */
@@ -264,7 +264,7 @@ export function findDoorTarget(client: AccessClient, token: string): DoorTarget 
 
   if(device !== undefined) {
 
-    throw new CliError("\"" + device.name + "\" is not a hub, so it drives no door.", { exitCode: 2 });
+    throw new CliError(noDoorOf(client, device), { exitCode: 2 });
   }
 
   // Second, the state's own doors, by the phased rule above. The handle scan is the hub-typed collections rather than the whole device union, because only a
@@ -292,6 +292,23 @@ export function findDoorTarget(client: AccessClient, token: string): DoorTarget 
 
   throw new CliError([ "No device or door matches \"" + token + "\" by id or name.", ...deviceListing(allTargets(client)),
     ...((doorListing.length > 0) ? [ "", "Doors:", ...doorListing ] : []) ].join("\n"), { exitCode: 2 });
+}
+
+/* Why a device the operator named has no door to command, worded by how many doors the library's own rule says it drives: a device that is not a hub drives none,
+ * a hub can drive none - an elevator controller, or a hub placed at the building with no port bound - and a hub driving several is commanded one door at a time,
+ * through the door's name or the port that drives it.
+ */
+function noDoorOf(client: AccessClient, device: AccessDevice): string {
+
+  const config = device.config;
+
+  if(!isHub(config)) {
+
+    return "\"" + device.name + "\" is not a hub, so it drives no door.";
+  }
+
+  return [...hubDoorScopes(config, client.state.snapshot().doors)].length === 0 ? "\"" + device.name + "\" is a hub that drives no door." :
+    "\"" + device.name + "\" drives several doors - name the door to command, or the port that drives it.";
 }
 
 /**

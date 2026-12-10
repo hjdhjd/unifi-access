@@ -8,9 +8,9 @@
 import { DOOR_HUB, DOOR_ULTRA, EAH_BINDINGS, EAH_DOOR_FRONT, EAH_DOOR_NORTHEAST, EAH_ID, EAH_ROOT, GATE_EXTENSIONS, READER_ID, UAH_ID, ULTRA_BINDING, ULTRA_ID,
   captured, elevatorHub } from "./capture.helpers.ts";
 import { describe, test } from "node:test";
-import { firstPortBinding, hubDoorScopes, portExtensionsOf, readPortBindings, scopedRecord } from "./port-bindings.ts";
+import { hubDoorScopes, portExtensionsOf, readPortBindings, scopedRecord } from "./port-bindings.ts";
 import type { AccessDeviceConfig } from "../types/index.ts";
-import type { AccessPortBindingSource } from "./port-bindings.ts";
+import type { AccessHubDoorScopeSource } from "./port-bindings.ts";
 import { accessBootstrapEahFixture } from "./topology.fixtures.ts";
 import assert from "node:assert/strict";
 import { expectAt } from "homebridge-plugin-utils/testing";
@@ -27,7 +27,6 @@ describe("the relay and door-position keys", () => {
 
     assert.deepEqual(bindings, [ { doorId: GATE_DOOR_1, dpsKey: "input_gate_dps", name: "Test Name 90", port: "port1", relayKey: "output_oper1_relay" },
       { doorId: GATE_DOOR_2, dpsKey: "input_door_dps", name: "Test Name 91", port: "port2", relayKey: "output_door_lock_relay" } ]);
-    assert.deepEqual(firstPortBinding({ "extensions": GATE_EXTENSIONS }), bindings[0], "and the first binding carries them as the whole list does");
   });
 
   test("a captured hub whose configuration carries neither row has neither member", () => {
@@ -114,10 +113,10 @@ describe("readPortBindings", () => {
     assert.equal(Object.hasOwn(binding, "port"), false, "and so is a port nothing established");
   });
 
-  test("passes over an extension that binds no door, and answers the first that does as the first binding", () => {
+  test("passes over an extension that binds no door", () => {
 
-    /* The one shape no capture holds: a port the controller names without naming a door for it. A port like that is real - the expansion still presents it - but
-     * it binds nothing, so a binding carrying an empty door identity would be inventing one.
+    /* The one shape no capture holds: a port the controller names without naming a door for it. A port like that is real, but it binds nothing, so a binding
+     * carrying an empty door identity would be inventing one.
      */
     const eah = captured(EAH_ID, accessBootstrapEahFixture);
     const extensions = eah.extensions;
@@ -128,29 +127,30 @@ describe("readPortBindings", () => {
     const unbound: AccessDeviceConfig = { ...eah, "extensions": [ unnamed, ...extensions.slice(1) ] };
 
     assert.deepEqual(readPortBindings(unbound), EAH_BINDINGS.slice(1), "the port naming no door is left out and the other seven stand where they were");
-    assert.deepEqual(firstPortBinding(unbound), EAH_BINDINGS[1], "so the first binding is the first extension that names a door rather than the first extension");
-    assert.equal(firstPortBinding(captured(UAH_ID)), undefined, "and a record carrying no extensions at all answers no first binding");
   });
 
-  test("stops at the first binding and never reads an extension past it", () => {
+  test("answers the first door scope without reading an extension past it", () => {
 
     const ultra = captured(ULTRA_ID);
 
-    /* An extension whose only member throws the moment anything reads it. The first-only read answering at all is what says the scan stopped where it found its
-     * answer, and the whole-list read throwing is the positive control: it shows the throwing member is reachable, so the answer above was not a false pass.
+    /* An extension whose only member throws the moment anything reads it. The door rule answering its first scope at all is what says the scan stopped where a
+     * reader stopped asking, and the whole-list read throwing is the positive control: it shows the throwing member is reachable, so the answer above was not a
+     * false pass.
      */
-    const poison = { get "extension_name"(): string {
+    const poison = { "device_id": ULTRA_ID, get "extension_name"(): string {
 
       throw new Error("an extension past the first binding was read");
-    } };
+    }, "unique_id": "00000000-0000-0000-0000-0000000000ff" };
 
     assert.ok(ultra.extensions?.[0], "the capture should carry the UA Ultra's port extension");
 
-    const record: AccessPortBindingSource = { ...ultra, "extensions": [ ultra.extensions[0], poison ] };
+    const record: AccessHubDoorScopeSource = { ...ultra, "extensions": [ ultra.extensions[0], poison ] };
 
-    assert.equal(firstPortBinding(record)?.doorId, ULTRA_BINDING.doorId, "the first binding is answered from the first extension, with the one past it untouched");
+    const [first] = hubDoorScopes(record, new Set<string>());
+
+    assert.equal(first?.doorId, ULTRA_BINDING.doorId, "the first scope is answered from the first extension, with the one past it untouched");
     assert.throws(() => readPortBindings(record), /an extension past the first binding was read/,
-      "while the whole-list read does reach it, which is what shows the first-only read stopped rather than the record being harmless");
+      "while the whole-list read does reach it, which is what shows the door rule stopped rather than the record being harmless");
   });
 });
 

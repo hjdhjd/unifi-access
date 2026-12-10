@@ -12,9 +12,9 @@ import { describe, test } from "node:test";
 import type { AccessDeviceConfig } from "../types/index.ts";
 import assert from "node:assert/strict";
 
-/* One port of the captured Enterprise Access Hub as the access-point expansion synthesizes it: the hub's own record without its extensions, wearing the fields of
- * the one port extension that names this port. That leaves the whole hub's rows on the record and exactly one `source_id` to read them under, which is the shape
- * the reads have to answer for a single port rather than for all eight.
+/* One door of the captured Enterprise Access Hub as the access-point expansion synthesizes it: the hub's own record wearing the fields of the one port extension
+ * that binds this door, and carrying that extension as its whole extension list. That leaves the whole hub's rows on the record and exactly one binding to read
+ * them under, which is the shape the reads have to answer for a single door rather than for all eight.
  */
 const synthesizedPort = (sourceId: string): AccessDeviceConfig => {
 
@@ -25,7 +25,7 @@ const synthesizedPort = (sourceId: string): AccessDeviceConfig => {
 
   const { target_name: _targetName, target_value: _targetValue, ...port } = extension;
 
-  return { ...hub, ...port };
+  return { ...hub, ...port, "extensions": [extension] };
 };
 
 // One record with a named set of its rows raised to `on`, leaving every other row exactly as the capture wrote it.

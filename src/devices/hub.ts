@@ -11,7 +11,7 @@ import type { AccessDoorStateEntry } from "../types/index.ts";
 import type { AccessPortBinding } from "../protocol/port-bindings.ts";
 import { AccessProtocolError } from "../errors.ts";
 import type { AccessStateDoor } from "../protocol/reducer.ts";
-import { firstPortBinding } from "../protocol/port-bindings.ts";
+import { hubDoorScopes } from "../protocol/port-bindings.ts";
 import { isPlainObject } from "../protocol/plain-object.ts";
 import { readResultEnvelope } from "../protocol/envelope.ts";
 
@@ -43,11 +43,12 @@ const DIRECT_LOCK_RULES = new Set([ "custom", "keep_lock", "keep_unlock", "lock_
 export type AccessLockRule = AccessOfficialLockRuleSet;
 
 /**
- * A hub-capable device, as a live projection carrying the commands that act on the door it drives.
+ * A hub-capable device driving one door, as a live projection carrying the commands that act on that door.
  *
- * The distinction from {@link AccessDevice} is what the commands address. A device command targets the hardware; a hub's unlock and close target the *door*, which
- * is a separate resource on the controller. That is what lets one multi-port hub drive several doors independently: each port is bound to its own door, and the
- * registry mints a handle per port whose commands resolve to that port's door.
+ * The distinction from {@link AccessDevice} is what the commands address. A device command targets the hardware; a hub's door commands target the *door*, which
+ * is a separate resource on the controller. That is what lets one multi-door hub drive several doors independently: each port is bound to its own door, and the
+ * registry mints a handle per door whose door commands resolve to that door while its device-addressed writes go to the hub's own hardware, published as
+ * {@link AccessHub.hubId}.
  *
  * Every command here is write-through, like every other command in the tier: the controller acts, and the projection reflects it once the realtime stream reports
  * the change.
@@ -57,10 +58,25 @@ export type AccessLockRule = AccessOfficialLockRuleSet;
 export class AccessHub extends AccessDevice {
 
   /**
+   * The hardware this handle's device-addressed writes go to: the hub's own `unique_id`. On a whole hub it is the handle's own {@link AccessDevice.id}; on one door
+   * of a hub driving several it is the hub's, where the handle's own identity is the port extension's, so a consumer grouping the doors of one piece of hardware
+   * groups them by this.
+   *
+   * Every write the handle makes to the hardware - a lock rule, a configuration write, an access-method switch, a restart, a doorbell reply - and every routing
+   * decision it asks for addresses this, so a door's routing reads the hub's firmware and the hub's official settings. The door commands address the door itself.
+   * Writes at a multi-door hub's own address act on the whole hub; the lock rule names its door beside the address, which is the form the controller's own web
+   * interface sends, and the configuration, access-method and restart writes rest on the port extension's `device_id` naming the hub, with no capture of one sent
+   * from such a hub's door.
+   */
+  get hubId(): string {
+
+    return this.address;
+  }
+
+  /**
    * The door record this hub drives, as the census of the controller's doors carried it - its names above all, which is what a consumer naming this door in its own
    * output reads rather than reaching around the projection into the state snapshot for it. Reading it through the hub keeps a consumer from re-deriving which
-   * door this hardware acts on, exactly as {@link AccessHub.doorState} does, and both getters resolve that door the same way - through {@link AccessHub.doorId},
-   * which on hardware driving several doors answers with the first port binding its record carries.
+   * door this hardware acts on, exactly as {@link AccessHub.doorState} does, and both getters resolve that door the same way - through {@link AccessHub.doorId}.
    *
    * It is `undefined` where the state holds no record for the door, which is what a census that never carried the door looks like from here.
    *
@@ -90,7 +106,7 @@ export class AccessHub extends AccessDevice {
    * service on that terminal, and what it currently reads. That selector's own documentation is the full statement of the contract.
    *
    * It is mirrored here rather than on {@link AccessDevice} because terminals are hub hardware and the hub is the projection a consumer holds for it, exactly as
-   * the door reads are. A per-port handle of a multi-port hub answers for its own port, where the whole hub answers no evidence for the terminals its ports share.
+   * the door reads are. The handle of one door of a multi-door hub answers for the terminals its own port binding selects and none of its siblings'.
    *
    * @param input - Which terminal to read.
    *
@@ -108,7 +124,7 @@ export class AccessHub extends AccessDevice {
    * controller delivered them. That selector's own documentation is the full statement of the contract.
    *
    * It is mirrored here for the reason {@link AccessHub.terminalInput} is: the port bindings are hub hardware and the hub is the projection a consumer holds for
-   * it. A per-port handle of a multi-port hub answers an empty list, because it already is one port and the door it serves is {@link AccessHub.doorId}.
+   * it. The handle of one door of a multi-door hub answers the one binding that names its door, and a UA Hub, which binds its door through no port, answers none.
    *
    * What each binding means is the consumer's to decide - which of a gate's doors is the main one is policy this library holds no opinion about - so this answers
    * the list the controller delivered and ranks nothing.
@@ -136,9 +152,9 @@ export class AccessHub extends AccessDevice {
    * On a token-only client this projection exists over the official inventory, and this unlock takes the official path - the only path such a client holds. So does its
    * `close`, which reaches that path as the gate control command.
    *
-   * `doorId` is which door to unlock where the hardware drives more than one, and it defaults to the door this handle resolves for itself. Both paths address the
-   * door rather than the hardware, so the target holds whichever one carries the unlock, and the id travels as given: the controller is the authority on what a
-   * door id names, and nothing here checks it against the state first.
+   * `doorId` names another door to unlock, and it defaults to the door this handle drives. Both paths address the door rather than the hardware, so the target
+   * holds whichever one carries the unlock, and the id travels as given: the controller is the authority on what a door id names, and nothing here checks it
+   * against the state first.
    *
    * @param opts - Who to attribute the unlock to, which door to unlock, which approach of a driveway gate it is for, and an optional abort signal.
    *
@@ -157,7 +173,7 @@ export class AccessHub extends AccessDevice {
     await this.ctx.routing.routedUnlock({
 
       ...((opts.actor !== undefined) && { actor: opts.actor }),
-      deviceId: this.id,
+      deviceId: this.hubId,
       direct: async (): Promise<void> => this.#directUnlock(doorId, opts),
       doorId,
       ...((opts.entryMethod !== undefined) && { entryMethod: opts.entryMethod }),
@@ -180,9 +196,8 @@ export class AccessHub extends AccessDevice {
    * a gate has a close motion to command, and a door's lock does not. Ending a held-open unlock on a door hub is {@link AccessHub.setLockRule} with the
    * `reset` rule, which restores the door's own schedule.
    *
-   * The door closed is this handle's own unless `doorId` names another, which is how the second door of a gate driving two is reached. Both paths take the target
-   * as given - the direct command's own door resource and the official control command's door argument alike - because which doors exist is the controller's to
-   * say rather than this library's.
+   * The door closed is this handle's own unless `doorId` names another. Both paths take the target as given - the direct command's own door resource and the
+   * official control command's door argument alike - because which doors exist is the controller's to say rather than this library's.
    *
    * @param opts - Which door to close, and an optional abort signal.
    *
@@ -197,7 +212,7 @@ export class AccessHub extends AccessDevice {
 
     await this.ctx.routing.routedClose({
 
-      deviceId: this.id,
+      deviceId: this.hubId,
       direct: async (): Promise<void> => {
 
         const response = await this.dispatch(locationUnlockEndpoint(this.ctx.host, doorId, "close"),
@@ -217,7 +232,7 @@ export class AccessHub extends AccessDevice {
    * hardware makes of it is what field reports will establish. It is official-only: the Access application's own resource has no proven stop spelling, and this library
    * does not invent direct-API behavior, so a client with no working official path refuses rather than approximating.
    *
-   * Which gate is halted is this handle's own door unless `doorId` picks out another of the doors the hardware drives.
+   * Which gate is halted is this handle's own door unless `doorId` names another.
    *
    * @param opts - Which door to halt, and an optional abort signal.
    *
@@ -229,7 +244,7 @@ export class AccessHub extends AccessDevice {
     const ownDoor = this.doorId;
     const doorId = opts.doorId ?? ownDoor;
 
-    await this.ctx.routing.routedStop({ deviceId: this.id, doorId, ...((opts.signal !== undefined) && { signal: opts.signal }) });
+    await this.ctx.routing.routedStop({ deviceId: this.hubId, doorId, ...((opts.signal !== undefined) && { signal: opts.signal }) });
   }
 
   /**
@@ -240,9 +255,9 @@ export class AccessHub extends AccessDevice {
    * rather than approximating.
    *
    * **A rule can name the door it governs.** `doorId` defaults to this handle's own door, and a rule targeting any other door takes the official path alone: the Access
-   * application's own rule resource is keyed by the device, and while its request names the door the rule governs, it is proven only for the door that device
-   * resolves for itself. A client with no working official path refuses such a rule rather than sending it where it is unproven. A target that resolves to this
-   * handle's own door is the same write the default is, and takes the direct path exactly as the default does.
+   * application's own rule resource is keyed by the hardware, at {@link AccessHub.hubId}, and while its request names the door the rule governs, it is proven only for
+   * the door the handle drives. A client with no working official path refuses such a rule rather than sending it where it is unproven. A target that resolves to
+   * this handle's own door is the same write the default is, and takes the direct path exactly as the default does.
    *
    * @param rule - The rule to establish. A `custom` rule's interval is a positive whole number of minutes.
    * @param opts - Which door the rule governs, and an optional abort signal.
@@ -267,18 +282,18 @@ export class AccessHub extends AccessDevice {
 
     /* Whether the rule has a direct-path expression at all is decided here, where the direct endpoint's vocabulary is known, and carried to the routing decision as
      * the presence or absence of a fallback rather than as a flag it would have to interpret. The door the rule governs is the other half of that decision: the
-     * direct rule resource is keyed by the device and names its door in the request, and it is proven only for the door that device resolves for itself. What is
-     * compared is therefore the resolved doors rather than whether a target was supplied - a rule naming this handle's own door asks for exactly what the default
-     * asks for and keeps its direct expression, while a rule naming a different door has no direct expression to offer.
+     * direct rule resource is keyed by the hardware and names its door in the request, and it is proven only for the door this handle drives. What is compared is
+     * therefore the resolved doors rather than whether a target was supplied - a rule naming this handle's own door asks for exactly what the default asks for and
+     * keeps its direct expression, while a rule naming a different door has no direct expression to offer.
      */
     const directExpressible = DIRECT_LOCK_RULES.has(rule.type) && (doorId === ownDoor);
 
     await this.ctx.routing.routedSetLockRule({
 
-      deviceId: this.id,
+      deviceId: this.hubId,
       ...(directExpressible && { direct: async (): Promise<void> => {
 
-        const response = await this.dispatch(lockRuleEndpoint(this.ctx.host, this.id, doorId),
+        const response = await this.dispatch(lockRuleEndpoint(this.ctx.host, this.hubId, doorId),
           { body: rule, method: "PUT", ...((opts.signal !== undefined) && { signal: opts.signal }) });
 
         this.requireDomainSuccess(response, DOOR_COMMAND_REFUSED);
@@ -298,9 +313,10 @@ export class AccessHub extends AccessDevice {
    * refusal of that permission leaves every door command its official path. Both answer in the official shape, so a caller reads one shape whichever path answered.
    *
    * **A read can name the door it asks about.** `doorId` defaults to this handle's own door, and a read naming any other door takes the official path alone,
-   * because the direct resource is keyed by the device and answers for the door that device resolves for itself. A client with no working official path refuses
-   * such a read rather than answering with another door's rule, and an official failure of such a read reaches the caller as itself, the token's refused
-   * permission among them.
+   * because the direct resource is keyed by the hardware, names no door, and answers for the door a whole hub drives. For the same reason the read of one door of
+   * a hub driving several takes the official path alone whichever door it names: the hub's direct resource answers for no one of its doors. A client with no
+   * working official path refuses such a read rather than answering with another door's rule, and an official failure of such a read reaches the caller as itself,
+   * the token's refused permission among them.
    *
    * @param opts - Which door's rule to read, and an optional abort signal.
    *
@@ -315,36 +331,43 @@ export class AccessHub extends AccessDevice {
     const ownDoor = this.doorId;
     const doorId = opts.doorId ?? ownDoor;
 
+    // The direct read names no door, so it answers for the door a whole hub drives and for no door of a hub driving several, whose handle's identity is its port's.
+    const directAnswers = (doorId === ownDoor) && (this.id === this.hubId);
+
     return this.ctx.routing.routedLockRule({
 
-      deviceId: this.id,
-      ...((doorId === ownDoor) && { direct: async (): Promise<AccessOfficialLockRule> => this.#directLockRule(opts) }),
+      deviceId: this.hubId,
+      ...(directAnswers && { direct: async (): Promise<AccessOfficialLockRule> => this.#directLockRule(opts) }),
       doorId,
       ...((opts.signal !== undefined) && { signal: opts.signal })
     });
   }
 
   /**
-   * The door this handle acts on - the identity its commands address and its {@link AccessHub.doorState} reads: the door bound to the hub's port when the record
-   * carries that binding, and the device's own location otherwise.
+   * The door this handle acts on - the identity its commands address and its {@link AccessHub.doorState} reads - read through the protocol tier's one door rule,
+   * `hubDoorScopes`: the door the record's port binding names where it binds one, and the device's own location where it binds none and that location is a door.
    *
-   * The two arms are the same rule seen from two directions. A whole multi-port hub records each port's door in its extensions, so the binding is where the door identity
-   * lives. A synthesized per-port handle already *is* one port: the state tier's port expansion gives it that port's own location and no extensions at all, so the
-   * fallback resolves it to its own door by construction rather than by a special case. Single-door hardware takes the same fallback for the same reason - its location
-   * is its door. Publishing the resolution keeps it single-sourced: a consumer matching a topology door to the handle that drives it reads this rather than restating the
-   * port-extension rule.
+   * Every handle drives exactly one door, which is what the registry mints them by. A single-door hub's record has one door scope, whether its port binding names its
+   * door - a UA Hub Door Mini, a UA Ultra - or its location is its door - a UA Hub. A door of a multi-door hub is a record carrying the one port extension binding
+   * that door, so it has that one scope by construction rather than by a special case. Publishing the resolution keeps it single-sourced: a consumer matching a
+   * topology door to the handle that drives it reads this rather than restating the port-extension rule.
    *
-   * Where a record carries several port bindings, the first of them as the controller delivered them is what this answers with, which is the contract
-   * {@link AccessHub.portBindings} states and where every one of them is reachable. Commanding a particular door of hardware that drives more than one is what the
-   * door commands' `doorId` target is for.
-   *
-   * @throws {ReferenceError} If the device is no longer present in the controller state.
+   * @throws {ReferenceError} If the device is no longer present in the controller state, or no longer drives exactly one door.
    */
   get doorId(): string {
 
     const config = this.config;
+    const [scope] = hubDoorScopes(config, this.ctx.store.snapshot().doors);
 
-    return firstPortBinding(config)?.doorId ?? config.location_id;
+    /* The handle's selector answers only a record that drives exactly one door, and both reads above take the same snapshot in one synchronous step, so a record
+     * read through it always has its scope. The guard narrows the destructured scope for the compiler, and it fails the way an absent record does.
+     */
+    if(scope === undefined) {
+
+      throw new ReferenceError(this.absenceMessage());
+    }
+
+    return scope.doorId;
   }
 
   // The unlock as the Access application's own endpoint expresses it, handed to the routing decision as the fallback it may or may not take. It lives here rather
@@ -365,7 +388,7 @@ export class AccessHub extends AccessDevice {
    */
   async #directLockRule(opts: { signal?: AbortSignal }): Promise<AccessOfficialLockRule> {
 
-    const response = await this.dispatch(deviceLockEndpoint(this.ctx.host, this.id), { method: "GET", ...((opts.signal !== undefined) && { signal: opts.signal }) });
+    const response = await this.dispatch(deviceLockEndpoint(this.ctx.host, this.hubId), { method: "GET", ...((opts.signal !== undefined) && { signal: opts.signal }) });
     const rule = readResultEnvelope(response.json<unknown>(), LOCK_RULE_READ_REFUSED).data;
 
     if(!isPlainObject(rule) || (typeof rule["type"] !== "string") || (typeof rule["end_time_interval"] !== "number")) {

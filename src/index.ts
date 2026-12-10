@@ -97,9 +97,11 @@ export type { AccessEventsPacketIdKind, AccessEventsPacketNoIdKind } from "./dia
 // the reason-code table as free surface, exactly as it does the selectors: the alternative is every consumer re-deriving the same facts about the wire. The address
 // pair is published for the same reason a consumer keys on an address at all: whatever it stored under one spelling, it folds with the library's own rule. The
 // terminal vocabulary publishes here on the same terms: a consumer iterating the terminals a hub can report reads the library's own list rather than restating it.
-// The port-binding vocabulary publishes here too, on those same terms: the extension name a consumer holding a raw record selects a port binding on, and the record
-// shape the state tier's own bindings read answers with. The access-method names publish on the same terms as the terminals: a consumer naming a method to switch
-// reads the library's own list, and the keys each name spans on each write path stay the library's knowledge.
+// The port-binding vocabulary publishes here too, on those same terms: the extension name a consumer holding a raw record selects a port binding on, the record
+// shape the state tier's own bindings read answers with, and the door rule itself, which doors a hub drives - the one rule the registry splits its views by, so a
+// consumer asking whether a record is a whole hub, several doors or none reads the library's answer rather than restating it. The access-method names publish on the
+// same terms as the terminals: a consumer naming a method to switch reads the library's own list, and the keys each name spans on each write path stay the library's
+// knowledge.
 export { ACCESS_AUTHENTICATION_TYPES, ACCESS_DOORBELL_REASON_CODES, ACCESS_METHODS, isMacAddress, normalizeActorType,
   normalizeMacAddress } from "./protocol/vocabulary.ts";
 export type { AccessActorType, AccessMethod } from "./protocol/vocabulary.ts";
@@ -108,8 +110,8 @@ export type { AccessActorType, AccessMethod } from "./protocol/vocabulary.ts";
 export { isPlainObject } from "./protocol/plain-object.ts";
 export { ACCESS_TERMINAL_INPUTS } from "./protocol/terminal-inputs.ts";
 export type { AccessTerminalInput, AccessTerminalInputFacts } from "./protocol/terminal-inputs.ts";
-export { PORT_EXTENSION } from "./protocol/port-bindings.ts";
-export type { AccessPortBinding } from "./protocol/port-bindings.ts";
+export { PORT_EXTENSION, hubDoorScopes } from "./protocol/port-bindings.ts";
+export type { AccessHubDoorScope, AccessHubDoorScopeSource, AccessPortBinding, AccessPortBindingSource } from "./protocol/port-bindings.ts";
 
 // Official API - the facade a consumer reaches through `client.official`, the webhook payload shapes it receives on its own HTTP surface, and the pure function that
 // establishes a delivery is authentic. The facade and its domains are types rather than values, because a consumer receives them from the client rather than
@@ -185,8 +187,8 @@ export type { AccessOfficialCertificateUpload } from "./official/server.ts";
 // device's own configuration rows say about each access method has one home, read by the value rule the official settings reading applies.
 export { createStateStore } from "./state/store.ts";
 export type { StateStore, StateStoreOptions } from "./state/store.ts";
-export { deviceAccessMethodStates, deviceDisplayName, isCamera, isEnterpriseHubRecord, isHub, isReader, isTamperCapable, portBindings, selectAccessPoints,
-  selectController, selectControllerName, selectControllerUptime, selectDevicesByType, selectDoorDevices, selectDoorStates, selectHubs, tamperState,
+export { deviceAccessMethodStates, deviceDisplayName, isCamera, isHub, isReader, isTamperCapable, portBindings, selectAccessPoints, selectController,
+  selectControllerName, selectControllerUptime, selectDevicesByType, selectDoorDevices, selectDoorStates, selectHubs, tamperState,
   terminalInput } from "./state/selectors.ts";
 
 // Settings - the externally observable timing and retry constants behind the library's defaults, exposed as documented reference values.

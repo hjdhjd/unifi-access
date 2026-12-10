@@ -119,9 +119,9 @@ export interface AccessDeviceConfigInterface {
   security_check: boolean;
   // Null on every device the controller reports as managing itself, and a string on devices that name an upgrade source. Both forms are on the wire.
   source: Nullable<string>;
-  // The port identity a per-port extension entry of an Enterprise Access Hub carries. It is declared at the top level as well because the access-point expansion
-  // spreads a port's extension onto the record it synthesizes, so an expanded access point carries the member here and a consumer reads it as declared surface
-  // rather than through the index signature.
+  // The port identity a port extension carries. It is declared at the top level as well because the access-point expansion spreads the port extension binding a
+  // door onto the record it synthesizes for that door, so an expanded access point carries the member here and a consumer reads it as declared surface rather than
+  // through the index signature.
   source_id?: string;
   start_time: number;
   // Sent as `null` wherever it appears, so the populated shape is unpinned and the open JSON type admits whatever the controller sends.

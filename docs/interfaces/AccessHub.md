@@ -6,11 +6,12 @@
 
 # Interface: AccessHub
 
-A hub-capable device, as a live projection carrying the commands that act on the door it drives.
+A hub-capable device driving one door, as a live projection carrying the commands that act on that door.
 
-The distinction from [AccessDevice](AccessDevice.md) is what the commands address. A device command targets the hardware; a hub's unlock and close target the *door*, which
-is a separate resource on the controller. That is what lets one multi-port hub drive several doors independently: each port is bound to its own door, and the
-registry mints a handle per port whose commands resolve to that port's door.
+The distinction from [AccessDevice](AccessDevice.md) is what the commands address. A device command targets the hardware; a hub's door commands target the *door*, which
+is a separate resource on the controller. That is what lets one multi-door hub drive several doors independently: each port is bound to its own door, and the
+registry mints a handle per door whose door commands resolve to that door while its device-addressed writes go to the hub's own hardware, published as
+[AccessHub.hubId](#hubid).
 
 Every command here is write-through, like every other command in the tier: the controller acts, and the projection reflects it once the realtime stream reports
 the change.
@@ -90,8 +91,7 @@ get door(): AccessStateDoor | undefined;
 
 The door record this hub drives, as the census of the controller's doors carried it - its names above all, which is what a consumer naming this door in its own
 output reads rather than reaching around the projection into the state snapshot for it. Reading it through the hub keeps a consumer from re-deriving which
-door this hardware acts on, exactly as [AccessHub.doorState](#doorstate) does, and both getters resolve that door the same way - through [AccessHub.doorId](#doorid),
-which on hardware driving several doors answers with the first port binding its record carries.
+door this hardware acts on, exactly as [AccessHub.doorState](#doorstate) does, and both getters resolve that door the same way - through [AccessHub.doorId](#doorid).
 
 It is `undefined` where the state holds no record for the door, which is what a census that never carried the door looks like from here.
 
@@ -113,22 +113,17 @@ If the device is no longer present in the controller state.
 get doorId(): string;
 ```
 
-The door this handle acts on - the identity its commands address and its [AccessHub.doorState](#doorstate) reads: the door bound to the hub's port when the record
-carries that binding, and the device's own location otherwise.
+The door this handle acts on - the identity its commands address and its [AccessHub.doorState](#doorstate) reads - read through the protocol tier's one door rule,
+`hubDoorScopes`: the door the record's port binding names where it binds one, and the device's own location where it binds none and that location is a door.
 
-The two arms are the same rule seen from two directions. A whole multi-port hub records each port's door in its extensions, so the binding is where the door identity
-lives. A synthesized per-port handle already *is* one port: the state tier's port expansion gives it that port's own location and no extensions at all, so the
-fallback resolves it to its own door by construction rather than by a special case. Single-door hardware takes the same fallback for the same reason - its location
-is its door. Publishing the resolution keeps it single-sourced: a consumer matching a topology door to the handle that drives it reads this rather than restating the
-port-extension rule.
-
-Where a record carries several port bindings, the first of them as the controller delivered them is what this answers with, which is the contract
-[AccessHub.portBindings](#portbindings) states and where every one of them is reachable. Commanding a particular door of hardware that drives more than one is what the
-door commands' `doorId` target is for.
+Every handle drives exactly one door, which is what the registry mints them by. A single-door hub's record has one door scope, whether its port binding names its
+door - a UA Hub Door Mini, a UA Ultra - or its location is its door - a UA Hub. A door of a multi-door hub is a record carrying the one port extension binding
+that door, so it has that one scope by construction rather than by a special case. Publishing the resolution keeps it single-sourced: a consumer matching a
+topology door to the handle that drives it reads this rather than restating the port-extension rule.
 
 ##### Throws
 
-If the device is no longer present in the controller state.
+If the device is no longer present in the controller state, or no longer drives exactly one door.
 
 ##### Returns
 
@@ -160,6 +155,30 @@ If the device is no longer present in the controller state.
 
   \| [`AccessDoorStateEntryInterface`](AccessDoorStateEntryInterface.md)
   \| `undefined`
+
+***
+
+### hubId
+
+#### Get Signature
+
+```ts
+get hubId(): string;
+```
+
+The hardware this handle's device-addressed writes go to: the hub's own `unique_id`. On a whole hub it is the handle's own [AccessDevice.id](AccessDevice.md#id); on one door
+of a hub driving several it is the hub's, where the handle's own identity is the port extension's, so a consumer grouping the doors of one piece of hardware
+groups them by this.
+
+Every write the handle makes to the hardware - a lock rule, a configuration write, an access-method switch, a restart, a doorbell reply - and every routing
+decision it asks for addresses this, so a door's routing reads the hub's firmware and the hub's official settings. The door commands address the door itself.
+Writes at a multi-door hub's own address act on the whole hub; the lock rule names its door beside the address, which is the form the controller's own web
+interface sends, and the configuration, access-method and restart writes rest on the port extension's `device_id` naming the hub, with no capture of one sent
+from such a hub's door.
+
+##### Returns
+
+`string`
 
 ***
 
@@ -257,7 +276,7 @@ The doors this hub's ports are bound to, read through the state tier's own `port
 controller delivered them. That selector's own documentation is the full statement of the contract.
 
 It is mirrored here for the reason [AccessHub.terminalInput](#terminalinput) is: the port bindings are hub hardware and the hub is the projection a consumer holds for
-it. A per-port handle of a multi-port hub answers an empty list, because it already is one port and the door it serves is [AccessHub.doorId](#doorid).
+it. The handle of one door of a multi-door hub answers the one binding that names its door, and a UA Hub, which binds its door through no port, answers none.
 
 What each binding means is the consumer's to decide - which of a gate's doors is the main one is policy this library holds no opinion about - so this answers
 the list the controller delivered and ranks nothing.
@@ -340,8 +359,9 @@ answerDoorbell(ring, opts?): Promise<void>;
 Answer a doorbell ring, accepting the call. Write-through: the controller ends the ring, and the realtime stream reports it.
 
 The ring is the reply's argument, so the caller never chooses how the reply is carried: it goes to the device that rang, on the resource that ring's source
-takes - a reader's call on one, a doorbell wired to a hub on another - told apart by the name the ring arrived under. Call it on the handle of the device the
-ring's `id` names; a ring naming a device the registry does not hold has no handle to answer it through.
+takes - a reader's call on one, a doorbell wired to a hub on another - told apart by the name the ring arrived under. Call it on a handle whose hardware is the
+device the ring's `id` names - that device's own handle, or the handle of any door of a hub driving several, whose hardware is the hub; a ring naming a device
+the registry does not hold has no handle to answer it through.
 
 A reply to a reader's call names the account the credential session belongs to, so the controller attributes it to that account, and goes without one while
 none is held. A reply to a wired doorbell takes the shape the controller's own web interface sends, naming the ring's door and no account, and no capture or
@@ -365,7 +385,7 @@ wired hardware confirms it.
 
 #### Throws
 
-If this handle is not the device that rang, or a wired doorbell's ring names no door - raised before anything is sent.
+If this handle's hardware is not the device that rang, or a wired doorbell's ring names no door - raised before anything is sent.
 
 #### Throws
 
@@ -399,9 +419,8 @@ three-button mode on UniFi Access 4.2.16 or later and no capture confirms on oth
 a gate has a close motion to command, and a door's lock does not. Ending a held-open unlock on a door hub is [AccessHub.setLockRule](#setlockrule) with the
 `reset` rule, which restores the door's own schedule.
 
-The door closed is this handle's own unless `doorId` names another, which is how the second door of a gate driving two is reached. Both paths take the target
-as given - the direct command's own door resource and the official control command's door argument alike - because which doors exist is the controller's to
-say rather than this library's.
+The door closed is this handle's own unless `doorId` names another. Both paths take the target as given - the direct command's own door resource and the
+official control command's door argument alike - because which doors exist is the controller's to say rather than this library's.
 
 #### Parameters
 
@@ -453,7 +472,7 @@ connect-time privilege check that could not read the account, until the next che
 
 #### Throws
 
-If this handle is not the device that rang, or a wired doorbell's ring names no door - raised before anything is sent.
+If this handle's hardware is not the device that rang, or a wired doorbell's ring names no door - raised before anything is sent.
 
 #### Throws
 
@@ -481,9 +500,10 @@ capabilities, a timeout or the token refused the permission to view a door among
 refusal of that permission leaves every door command its official path. Both answer in the official shape, so a caller reads one shape whichever path answered.
 
 **A read can name the door it asks about.** `doorId` defaults to this handle's own door, and a read naming any other door takes the official path alone,
-because the direct resource is keyed by the device and answers for the door that device resolves for itself. A client with no working official path refuses
-such a read rather than answering with another door's rule, and an official failure of such a read reaches the caller as itself, the token's refused
-permission among them.
+because the direct resource is keyed by the hardware, names no door, and answers for the door a whole hub drives. For the same reason the read of one door of
+a hub driving several takes the official path alone whichever door it names: the hub's direct resource answers for no one of its doors. A client with no
+working official path refuses such a read rather than answering with another door's rule, and an official failure of such a read reaches the caller as itself,
+the token's refused permission among them.
 
 #### Parameters
 
@@ -660,9 +680,9 @@ application's own endpoint can express, which is all of them but `lock_early`. T
 rather than approximating.
 
 **A rule can name the door it governs.** `doorId` defaults to this handle's own door, and a rule targeting any other door takes the official path alone: the Access
-application's own rule resource is keyed by the device, and while its request names the door the rule governs, it is proven only for the door that device
-resolves for itself. A client with no working official path refuses such a rule rather than sending it where it is unproven. A target that resolves to this
-handle's own door is the same write the default is, and takes the direct path exactly as the default does.
+application's own rule resource is keyed by the hardware, at [AccessHub.hubId](#hubid), and while its request names the door the rule governs, it is proven only for
+the door the handle drives. A client with no working official path refuses such a rule rather than sending it where it is unproven. A target that resolves to
+this handle's own door is the same write the default is, and takes the direct path exactly as the default does.
 
 #### Parameters
 
@@ -700,7 +720,7 @@ The reference documents this command for UA Hub Gate hardware in three-button mo
 hardware makes of it is what field reports will establish. It is official-only: the Access application's own resource has no proven stop spelling, and this library
 does not invent direct-API behavior, so a client with no working official path refuses rather than approximating.
 
-Which gate is halted is this handle's own door unless `doorId` picks out another of the doors the hardware drives.
+Which gate is halted is this handle's own door unless `doorId` names another.
 
 #### Parameters
 
@@ -731,7 +751,7 @@ What this hub reports about one of the terminals on its back, read through the s
 service on that terminal, and what it currently reads. That selector's own documentation is the full statement of the contract.
 
 It is mirrored here rather than on [AccessDevice](AccessDevice.md) because terminals are hub hardware and the hub is the projection a consumer holds for it, exactly as
-the door reads are. A per-port handle of a multi-port hub answers for its own port, where the whole hub answers no evidence for the terminals its ports share.
+the door reads are. The handle of one door of a multi-door hub answers for the terminals its own port binding selects and none of its siblings'.
 
 #### Parameters
 
@@ -770,9 +790,9 @@ an unlock carrying one has no direct-path fallback and a client without a workin
 On a token-only client this projection exists over the official inventory, and this unlock takes the official path - the only path such a client holds. So does its
 `close`, which reaches that path as the gate control command.
 
-`doorId` is which door to unlock where the hardware drives more than one, and it defaults to the door this handle resolves for itself. Both paths address the
-door rather than the hardware, so the target holds whichever one carries the unlock, and the id travels as given: the controller is the authority on what a
-door id names, and nothing here checks it against the state first.
+`doorId` names another door to unlock, and it defaults to the door this handle drives. Both paths address the door rather than the hardware, so the target
+holds whichever one carries the unlock, and the id travels as given: the controller is the authority on what a door id names, and nothing here checks it
+against the state first.
 
 #### Parameters
 

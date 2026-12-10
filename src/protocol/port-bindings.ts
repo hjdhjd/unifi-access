@@ -8,7 +8,7 @@
  *
  * A UniFi Access hub records which door each of its ports serves as an entry in its own record's extension list, alongside extensions that have nothing to do with ports
  * at all. More than one reader wants that list, and wants it to mean the same thing to each of them: the hub projection's door-identity getter, which answers the door a
- * handle commands; the state tier's access-point expansion, which presents each port of an Enterprise Access Hub as a device in its own right; the reducer's door-state
+ * handle commands; the state tier's access-point expansion, which presents each door of a hub driving several as a device in its own right; the reducer's door-state
  * seed, which reads each door from the hardware serving it; and a consumer deciding which of a multi-door hub's doors it cares about. Stating the rule once here is what
  * keeps those readers from each carrying a copy of it, and {@link hubDoorScopes} is that rule read as the doors a hub drives.
  *
@@ -97,15 +97,15 @@ export interface AccessPortBinding {
 /**
  * Every extension of a device record that is a port binding, in the order the controller delivered them.
  *
- * This is the one statement of which extensions are port bindings. The door-identity getter, the per-port access-point expansion, the terminal catalog's duty
- * selector, and the bindings read below all select through it, so none of them carries its own copy of the rule.
+ * This is the one statement of which extensions are port bindings. The door scopes, the terminal catalog's duty selector, and the bindings read below all select
+ * through it, so none of them carries its own copy of the rule.
  *
- * It is generic over the element so a caller keeps whatever element type its own record declares: the access-point expansion spreads a whole extension onto the
- * record it synthesizes, and a narrowed element type would have thrown away the members that spread carries.
+ * It is generic over the element so a caller keeps whatever element type its own record declares: the door scopes name each binding's extension by its own
+ * identity and its hardware's, and a narrowed element type would have thrown those members away.
  *
- * It yields rather than answering a list because some of its readers stop early: the door-identity getter, which runs on every command a hub handle issues, stops at the
- * first binding through `firstPortBinding`, and the terminal catalog's duty selector stops at its answer. Yielding lets them stop without building a list they would take
- * the head of, while the readers that want the whole list build it themselves.
+ * It yields rather than answering a list because some of its readers stop early: a reader asking whether a record drives exactly one door stops at the second, and
+ * the terminal catalog's duty selector stops at its answer. Yielding lets them stop without building a list they would take the head of, while the readers that
+ * want the whole list build it themselves.
  *
  * @param device - Any device record (only its extensions are read).
  *
@@ -148,9 +148,9 @@ export function rowValueOf(extension: PortBindingExtension, row: string): string
   return (typeof value === "string") ? value : undefined;
 }
 
-/* Each of a record's bindings as it is met, beside the extension that carries it, which is what lets the whole list, the first of it and the door scopes be one rule
- * rather than three. An extension carrying no target binds no door and is passed over: the port is there, but nothing says which door it serves, and answering with a
- * binding whose door is undefined would be inventing one. The conditional spreads are what keep an absent member off the object rather than present and undefined.
+/* Each of a record's bindings as it is met, beside the extension that carries it, which is what lets the whole list and the door scopes be one rule rather than two.
+ * An extension carrying no target binds no door and is passed over: the port is there, but nothing says which door it serves, and answering with a binding whose
+ * door is undefined would be inventing one. The conditional spreads are what keep an absent member off the object rather than present and undefined.
  */
 function *boundPortsOf<T extends PortBindingExtension>(device: { readonly extensions?: readonly T[] }): Generator<{ binding: AccessPortBinding; extension: T }> {
 
@@ -183,8 +183,8 @@ function *portBindingsOf(device: AccessPortBindingSource): Generator<AccessPortB
  * Every door a hub's ports are bound to, in the order the controller delivered them.
  *
  * One binding is answered per port extension that names a door. An extension binding no door is left out rather than answered with an empty identity, so a
- * consumer iterating this reads ports that lead somewhere and nothing else. A record carrying no extensions at all - a synthesized per-port access point, or
- * anything a token-only census produced - answers an empty list.
+ * consumer iterating this reads ports that lead somewhere and nothing else. A record carrying no extensions at all - a UA Hub, or anything a token-only census
+ * produced - answers an empty list, and a door of a multi-door hub, which carries the one extension binding it, answers that one binding.
  *
  * @param device - Any device record (only its extensions are read).
  *
@@ -195,28 +195,6 @@ function *portBindingsOf(device: AccessPortBindingSource): Generator<AccessPortB
 export function readPortBindings(device: AccessPortBindingSource): readonly AccessPortBinding[] {
 
   return [...portBindingsOf(device)];
-}
-
-/**
- * The first binding {@link readPortBindings} would answer, or `undefined` where the record carries none.
- *
- * It exists beside the whole list because the door-identity getter runs on every command a hub handle issues and wants one answer rather than an array it then
- * indexes. Both read the same generator, so the first binding here and the first of that list are the same binding by construction.
- *
- * @param device - Any device record (only its extensions are read).
- *
- * @returns The first binding in delivered order, or `undefined` where nothing binds a door.
- *
- * @category Protocol
- */
-export function firstPortBinding(device: AccessPortBindingSource): AccessPortBinding | undefined {
-
-  for(const binding of portBindingsOf(device)) {
-
-    return binding;
-  }
-
-  return undefined;
 }
 
 /**
@@ -248,6 +226,47 @@ export interface AccessHubDoorScopeSource extends AccessPortBindingSource {
 export type AccessHubDoorScope = { readonly binding: AccessPortBinding; readonly doorId: string; readonly extensionId: string; readonly hubId: string } |
   { readonly binding?: undefined; readonly doorId: string; readonly extensionId?: undefined; readonly hubId: string };
 
+// One extension of a door-scope source, named once for the bound-door read below, which reads the extension's own identity and its hardware's beside its binding.
+type DoorScopeExtension = NonNullable<AccessHubDoorScopeSource["extensions"]>[number];
+
+// The arm of a door scope that a port binding names, which is every scope the bound-door read below answers.
+type BoundDoorScope = Extract<AccessHubDoorScope, { readonly binding: AccessPortBinding }>;
+
+/**
+ * Every distinct door a record's port bindings name, as its scope beside the port extension carrying its binding, in the order the controller delivered them.
+ *
+ * This is the one statement of which binding is a door's: the first binding naming a door is that door's scope, and a later binding naming the same door makes
+ * none. {@link hubDoorScopes} reads a record's bound doors through it, and the state tier's access-point expansion reads it directly, because a door of a hub
+ * driving several is synthesized from the extension carrying its binding, which a scope names by identity rather than holding.
+ *
+ * It is generic over the element as `boundPortsOf` is, so the expansion keeps the stored record's own extension type in the door it builds. It reads no door set,
+ * because a binding names its door whatever the state holds: the location a record binding no port stands at is the door scopes' fallback, never this read's.
+ *
+ * It yields rather than answering a list because a reader asking whether a record's bindings name several doors has its answer at the second and reads no further.
+ *
+ * @param device - Any device record (only its extensions are read).
+ *
+ * @returns Each door the record's bindings name, as its scope beside the extension carrying its binding, yielded as it is met.
+ *
+ * @category Protocol
+ */
+export function *boundDoorScopesOf<T extends DoorScopeExtension>(device: { readonly extensions?: readonly T[] }): Generator<{ extension: T; scope: BoundDoorScope }> {
+
+  const named = new Set<string>();
+
+  for(const { binding, extension } of boundPortsOf(device)) {
+
+    if(named.has(binding.doorId)) {
+
+      continue;
+    }
+
+    named.add(binding.doorId);
+
+    yield { extension, scope: { binding, doorId: binding.doorId, extensionId: extension.unique_id, hubId: extension.device_id } };
+  }
+}
+
 /**
  * The doors a hub drives, one scope per distinct door, in the order the controller delivered the bindings naming them.
  *
@@ -273,21 +292,16 @@ export type AccessHubDoorScope = { readonly binding: AccessPortBinding; readonly
  */
 export function *hubDoorScopes(device: AccessHubDoorScopeSource, doors: Pick<ReadonlySet<string>, "has">): Generator<AccessHubDoorScope> {
 
-  const named = new Set<string>();
+  let bound = false;
 
-  for(const { binding, extension } of boundPortsOf(device)) {
+  for(const { scope } of boundDoorScopesOf(device)) {
 
-    if(named.has(binding.doorId)) {
+    bound = true;
 
-      continue;
-    }
-
-    named.add(binding.doorId);
-
-    yield { binding, doorId: binding.doorId, extensionId: extension.unique_id, hubId: extension.device_id };
+    yield scope;
   }
 
-  if((named.size === 0) && doors.has(device.location_id)) {
+  if(!bound && doors.has(device.location_id)) {
 
     yield { doorId: device.location_id, hubId: device.unique_id };
   }

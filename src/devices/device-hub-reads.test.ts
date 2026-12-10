@@ -4,7 +4,7 @@
  * it reports, and the port bindings it carries. Each of these is a read of controller state through the projection, so a handle whose record has left the state
  * fails loudly rather than answering from a captured value.
  */
-import { DOOR_HUB, DOOR_MINI, EAH_DOOR_2, EAH_ID, EAH_PORT_2, EAH_PORT_3, MINI_ID, UAH_ID, ULTRA_BINDING, ULTRA_ID } from "../protocol/capture.helpers.ts";
+import { DOOR_HUB, DOOR_MINI, EAH_BINDINGS, EAH_DOOR_2, EAH_ID, EAH_PORT_2, EAH_PORT_3, MINI_ID, UAH_ID, ULTRA_BINDING, ULTRA_ID } from "../protocol/capture.helpers.ts";
 import { accessBootstrap2026Fixture, accessBootstrapEahFixture } from "../protocol/topology.fixtures.ts";
 import { describe, test } from "node:test";
 import { deviceFixture, doorStateEvent, wirePacket } from "./device.helpers.ts";
@@ -39,13 +39,14 @@ describe("the door record through a hub", () => {
     assert.equal(miniDoor.name, "Test Name 22");
     assert.equal(miniDoor.full_name, "Test Name 23");
 
-    // An enumerating census that no longer names one hub's door takes it out of the collection, which is the state a handle whose door was never censused is
-    // in: the handle is still there and the record behind it is not.
+    /* An enumerating census that no longer names the Mini's door takes it out of the collection, which is the state a handle whose door was never censused is in:
+     * the Mini's port binding still names its door, so the handle is still there and the record behind the door is not.
+     */
     store.applyCensus({ devices: [], doorStates: [],
-      doors: accessOfficialDoorsFixture.filter((entry) => entry.id === DOOR_MINI).map(officialDoorRecord) }, { complete: true });
+      doors: accessOfficialDoorsFixture.filter((entry) => entry.id === DOOR_HUB).map(officialDoorRecord) }, { complete: true });
 
-    assert.equal(hub.door, undefined, "the door the census dropped reads as absent rather than as some other door");
-    assert.equal(mini.door?.unique_id, DOOR_MINI, "while the door it did name is untouched");
+    assert.equal(mini.door, undefined, "the door the census dropped reads as absent rather than as some other door");
+    assert.equal(hub.door?.unique_id, DOOR_HUB, "while the door it did name is untouched");
   });
 });
 
@@ -178,21 +179,20 @@ describe("the port bindings a hub answers", () => {
     const hub = present(registry.hub(UAH_ID), "the hub");
 
     assert.deepEqual(ultra.portBindings, [ULTRA_BINDING]);
-    assert.equal(ultra.doorId, ULTRA_BINDING.doorId, "the door this handle commands is the one its first binding names");
+    assert.equal(ultra.doorId, ULTRA_BINDING.doorId, "the door this handle commands is the one its binding names");
 
     // The UA Hub binds its door through no extension at all, so it answers no bindings and resolves its door through the fallback instead.
     assert.deepEqual(hub.portBindings, []);
     assert.equal(hub.doorId, DOOR_HUB);
   });
 
-  test("a per-port handle of a multi-port hub answers no bindings, because it already is one port", () => {
+  test("a door handle of a multi-door hub answers the one binding that names its door", () => {
 
-    // The expansion strips the hub's extensions on the way through, so a port's own record carries none. Its door comes from the location the expansion gave it
-    // rather than from a binding, which is the fallback reached by construction rather than by a special case.
+    // The expansion keeps the port extension binding the door on the door's own record and none of its siblings, so its bindings and its door read that port.
     const { registry } = deviceFixture(accessBootstrapEahFixture);
     const port2 = present(registry.accessPoint(EAH_PORT_2), "port 2");
 
-    assert.deepEqual(port2.portBindings, []);
+    assert.deepEqual(port2.portBindings, [EAH_BINDINGS[0]]);
     assert.equal(port2.doorId, EAH_DOOR_2);
   });
 

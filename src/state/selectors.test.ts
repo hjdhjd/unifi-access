@@ -7,31 +7,34 @@
 import type { AccessBootstrapConfig, AccessControllerConfig, AccessDeviceConfig, AccessDeviceConfigPayload, AccessDeviceEntryConfig } from "../types/index.ts";
 import type { AccessState, AccessStateDevice } from "../protocol/reducer.ts";
 import { DOORBELL_ID, DOOR_HUB, DOOR_MINI, DOOR_ULTRA, EAH_BINDINGS, EAH_DOOR_2, EAH_DOOR_FRONT, EAH_DOOR_GARAGE, EAH_DOOR_NORTHEAST, EAH_DOOR_NORTHWEST,
-  EAH_GARAGE_HUB_ID, EAH_GARAGE_READER_ID, EAH_ID, EAH_NORTHEAST_READER_ID, EAH_NORTHWEST_READER_ID, EAH_PORT_2, EAH_PORT_3, EAH_READER_ID, EAH_ROOT, FLOOR_2026,
-  G2_MINI_ID, MINI_ID, READER_ID, UAH_ID, ULTRA_ID, classify, findPacket } from "../protocol/capture.helpers.ts";
+  EAH_GARAGE_HUB_ID, EAH_GARAGE_READER_ID, EAH_ID, EAH_NORTHEAST_READER_ID, EAH_NORTHWEST_READER_ID, EAH_PORT_2, EAH_PORT_3, EAH_READER_ID, EAH_ROOT, ELEVATOR_ID,
+  FLOOR_2026, G2_MINI_ID, GATE_ID, GATE_PORT_1, GATE_PORT_2, MINI_ID, READER_ID, RETROFIT_ID, RETROFIT_PORT_1, RETROFIT_PORT_2, UAH_ID, ULTRA_ID, captured, classify,
+  documentWithRoot, elevatorHub, findPacket, gateHub, retrofitHub } from "../protocol/capture.helpers.ts";
 import { accessBootstrap2026Fixture, accessBootstrapEahFixture, accessControllerInfoFixture } from "../protocol/topology.fixtures.ts";
 import { applyBootstrap, createInitialState, reduce } from "../protocol/reducer.ts";
-import { deviceAccessMethodStates as barrelDeviceAccessMethodStates, deviceDisplayName as barrelDeviceDisplayName, isCamera as barrelIsCamera,
-  isEnterpriseHubRecord as barrelIsEnterpriseHubRecord, isHub as barrelIsHub, isReader as barrelIsReader, isTamperCapable as barrelIsTamperCapable,
+import { deviceAccessMethodStates as barrelDeviceAccessMethodStates, deviceDisplayName as barrelDeviceDisplayName, hubDoorScopes as barrelHubDoorScopes,
+  isCamera as barrelIsCamera, isHub as barrelIsHub, isReader as barrelIsReader, isTamperCapable as barrelIsTamperCapable,
   portBindings as barrelPortBindings, selectAccessPoints as barrelSelectAccessPoints, selectController as barrelSelectController,
   selectControllerName as barrelSelectControllerName, selectControllerUptime as barrelSelectControllerUptime, selectDevicesByType as barrelSelectDevicesByType,
   selectDoorDevices as barrelSelectDoorDevices, selectDoorStates as barrelSelectDoorStates, selectHubs as barrelSelectHubs, tamperState as barrelTamperState,
   terminalInput as barrelTerminalInput, ACCESS_TERMINAL_INPUTS as barrelTerminalInputs } from "../index.ts";
 import { describe, test } from "node:test";
-import { deviceAccessMethodStates, deviceDisplayName, isCamera, isEnterpriseHubRecord, isHub, isReader, isTamperCapable, portBindings, selectAccessPoints,
-  selectController, selectControllerName, selectControllerUptime, selectDevicesByType, selectDoorDevices, selectDoorStates, selectHubs, tamperState,
+import { deviceAccessMethodStates, deviceDisplayName, isCamera, isHub, isReader, isTamperCapable, portBindings, selectAccessPointEntries, selectAccessPoints,
+  selectController, selectControllerName, selectControllerUptime, selectDevicesByType, selectDoorDevices, selectDoorStates, selectHubs, soleHubDoor, tamperState,
   terminalInput } from "./selectors.ts";
 import { ACCESS_TERMINAL_INPUTS } from "../protocol/terminal-inputs.ts";
 import type { AccessTypedEvent } from "../protocol/events.ts";
 import assert from "node:assert/strict";
 import { cameraBootstrap } from "../devices/device.helpers.ts";
+import { hubDoorScopes } from "../protocol/port-bindings.ts";
 import { present } from "homebridge-plugin-utils/testing";
 import { topologyDevices } from "../testing.helpers.ts";
 
-// A second Enterprise Access Hub and its one port, synthesized for the isolation case: no captured topology carries two of them, and the question of whether one
-// hub's expansion is cached independently of another's needs two.
+// A second Enterprise Access Hub and two of its ports, synthesized for the isolation case: no captured topology carries two of them, and the question of whether
+// one hub's expansion is cached independently of another's needs two, each driving several doors.
 const SECOND_EAH_HUB = "02ffee00b004";
 const SECOND_EAH_PORT = "00000000-0000-4000-8000-000000000002";
+const SECOND_EAH_PORT_B = "00000000-0000-4000-8000-000000000003";
 
 // Every extension identity the hub carries, in the order the document lists them, which is the order the expansion produces.
 const EAH_EXTENSIONS = [ EAH_PORT_2, EAH_PORT_3, "00000000-0000-0000-0000-00000000002c",
@@ -562,7 +565,7 @@ describe("the barrel's per-record reads", () => {
     assert.equal(Object.is(barrelDeviceAccessMethodStates, deviceAccessMethodStates), true);
     assert.equal(Object.is(barrelDeviceDisplayName, deviceDisplayName), true);
     assert.equal(Object.is(barrelIsCamera, isCamera), true);
-    assert.equal(Object.is(barrelIsEnterpriseHubRecord, isEnterpriseHubRecord), true);
+    assert.equal(Object.is(barrelHubDoorScopes, hubDoorScopes), true);
     assert.equal(Object.is(barrelIsHub, isHub), true);
     assert.equal(Object.is(barrelIsReader, isReader), true);
     assert.equal(Object.is(barrelIsTamperCapable, isTamperCapable), true);
@@ -599,7 +602,7 @@ describe("selectDevicesByType", () => {
 
     const byType = selectDevicesByType(stateFrom(accessBootstrapEahFixture));
 
-    assert.deepEqual(idsOf(byType.get("UAH-Ent")), [EAH_ID]);
+    assert.deepEqual(idsOf(byType.get(captured(EAH_ID, accessBootstrapEahFixture).device_type)), [EAH_ID]);
     assert.deepEqual(idsOf(byType.get("UAH")), [EAH_GARAGE_HUB_ID]);
     assert.deepEqual(idsOf(byType.get("UA-G2-PRO")), [ EAH_READER_ID, EAH_NORTHEAST_READER_ID ]);
     assert.deepEqual(idsOf(byType.get("UA-G2-MINI")), [ EAH_GARAGE_READER_ID, EAH_NORTHWEST_READER_ID ]);
@@ -754,40 +757,53 @@ describe("selectDoorDevices", () => {
   });
 });
 
-describe("isEnterpriseHubRecord", () => {
+describe("soleHubDoor", () => {
 
-  test("qualifies the hub the building hosts and no other record in a rooted state", () => {
+  // The Enterprise document with the stand-in retrofit, gate and elevator hubs the building hosts beside the Enterprise hub, which is every way a hub splits.
+  const everyHub = (): AccessState => stateFrom(documentWithRoot(documentWithRoot(documentWithRoot(accessBootstrapEahFixture, retrofitHub()), gateHub()),
+    elevatorHub()));
 
-    const state = stateFrom(accessBootstrapEahFixture);
-    const hub = present(state.devices.get(EAH_ID), "the Enterprise hub");
-    const reader = present(state.devices.get(EAH_READER_ID), "the front reader");
+  test("answers the one door a hub drives, and nothing for a hub driving several or none, or for a reader", () => {
 
-    assert.equal(isEnterpriseHubRecord(hub, state), true, "the building-hosted Enterprise hub is what the hub views withhold");
-    assert.equal(isEnterpriseHubRecord(reader, state), false, "a reader is neither the type nor the placement");
+    const state = everyHub();
+    const doorOf = (id: string): string | undefined => soleHubDoor(present(state.devices.get(id), "device " + id), state)?.doorId;
+
+    assert.equal(doorOf(EAH_GARAGE_HUB_ID), EAH_DOOR_GARAGE, "a UA Hub drives the door it stands at");
+    assert.equal(doorOf(EAH_ID), undefined, "the Enterprise hub drives eight doors");
+    assert.equal(doorOf(RETROFIT_ID), undefined, "the retrofit hub drives two");
+    assert.equal(doorOf(GATE_ID), undefined, "and so does the gate hub");
+    assert.equal(doorOf(ELEVATOR_ID), undefined, "the elevator drives none");
+    assert.equal(doorOf(EAH_READER_ID), undefined, "and a reader is not a hub, whatever door it stands at");
   });
 
-  test("does not qualify an Enterprise hub a rooted state places at a door", () => {
+  test("splits every hub-capable record into exactly one of the hub views, the access points, or neither", () => {
 
-    /* The placement half of the rule, which is what keeps a door-hosted Enterprise hub reachable as a whole hub: it drives that one door, so the per-port view has
-     * nothing to add and the whole-hub handle resolves correctly.
+    /* The partition by door count: a record driving one door is a hub, one driving several is expanded into its doors, and one driving none is neither. No record
+     * lands in both, which is what keeps a door from being driven through two handles, and the device views hold every record whichever way it splits.
      */
-    const state = stateFrom(accessBootstrapEahFixture);
-    const hub = present(state.devices.get(EAH_ID), "the Enterprise hub");
+    const state = everyHub();
+    const expanded = new Set(selectAccessPoints(state).map((point) => point.extensions?.[0]?.device_id));
 
-    assert.equal(isEnterpriseHubRecord({ ...hub, "location_id": EAH_DOOR_2 }, state), false);
+    for(const device of selectHubs(state)) {
+
+      const sole = soleHubDoor(device, state) !== undefined;
+      const several = expanded.has(device.unique_id);
+
+      assert.equal(sole && several, false, device.unique_id + " sits in one view at most");
+      assert.equal(sole || several, device.unique_id !== ELEVATOR_ID, device.unique_id + " drives a door unless it is the elevator, so it sits in one view");
+    }
+
+    assert.deepEqual([...expanded].sort(), [ EAH_ID, GATE_ID, RETROFIT_ID ].sort());
   });
 
-  test("qualifies an Enterprise hub in a state no topology has placed", () => {
+  test("answers nothing for a hub binding no port at the building, as a token-only census seeds one", () => {
 
-    /* The census-width arm. Without a root there is no building identity to match a placement against and no port extensions to expand, so a whole-hub handle
-     * would resolve its door to the hub's own location and command the wrong resource. Withholding it is the honest answer until a topology places it.
-     */
-    const unrooted = createInitialState();
-    const hub = present(stateFrom(accessBootstrapEahFixture).devices.get(EAH_ID), "the Enterprise hub");
+    // An Enterprise hub with its extensions taken away, standing at the building as the topology places it: it binds no door and stands at none.
+    const { extensions: _extensions, ...bare } = captured(EAH_ID, accessBootstrapEahFixture);
+    const state = stateFrom(documentWithRoot(accessBootstrap2026Fixture, bare));
 
-    assert.equal(unrooted.root, null);
-    assert.equal(isEnterpriseHubRecord(hub, unrooted), true, "an unplaced Enterprise hub is withheld from the hub views");
-    assert.deepEqual(selectAccessPoints(unrooted), [], "and the per-port view answers empty there for the same reason");
+    assert.equal(soleHubDoor(present(state.devices.get(EAH_ID), "the bare hub"), state), undefined);
+    assert.deepEqual(selectAccessPoints(state), [], "and the expansion has no binding to expand");
   });
 });
 
@@ -813,13 +829,33 @@ describe("selectAccessPoints", () => {
     assert.equal(port2.name, "Test alias 60", "the name is the hub's alias");
     assert.equal(port2.location_id, EAH_DOOR_2, "the location is the door the port targets");
     assert.equal(port2.display_model, "EAH 8 Port2", "the model label carries the hub's model and the titlecased port");
-    assert.equal(port2.device_type, "UAH-Ent", "every other hardware field comes from the hub");
+    assert.equal(port2.device_type, hub.device_type, "every other hardware field comes from the hub");
     assert.equal(port2.mac, hub.mac);
 
-    // The destructures exist to keep these off the result: the hub's roster of sibling ports, and the targeting fields the mapping already consumed.
-    assert.equal(Object.hasOwn(port2, "extensions"), false, "an access point does not carry the hub's extensions array");
+    assert.equal(port2["device_id"], EAH_ID, "and the port's own device_id names the hub's hardware");
+
+    // The door record carries its own port extension and none of its siblings, so its bindings read its door alone; the destructures keep the targeting fields
+    // the mapping already consumed off its top level.
+    assert.deepEqual(port2.extensions, hub.extensions?.filter((extension) => extension.unique_id === EAH_PORT_2));
+    assert.deepEqual(portBindings(port2), [EAH_BINDINGS[0]], "so its bindings read the one door it drives");
     assert.equal(Object.hasOwn(port2, "target_name"), false, "an access point does not leak the extension's target name");
     assert.equal(Object.hasOwn(port2, "target_value"), false, "an access point does not leak the extension's target value");
+  });
+
+  test("expands every multi-door hub into its doors, each reading its own port, and no single-door or door-less hub", () => {
+
+    const state = stateFrom(documentWithRoot(documentWithRoot(documentWithRoot(accessBootstrapEahFixture, retrofitHub()), gateHub()), elevatorHub()));
+    const points = selectAccessPoints(state);
+
+    assert.deepEqual(points.map((point) => point.unique_id), [ ...EAH_EXTENSIONS, RETROFIT_PORT_1, RETROFIT_PORT_2, GATE_PORT_1, GATE_PORT_2 ]);
+
+    // The gate's pedestrian door reads its own sensor, open where the gate's reads closed, which is the door scope carried onto the record.
+    const pedestrian = present(points.find((point) => point.unique_id === GATE_PORT_2), "the gate's pedestrian door");
+    const gate = present(points.find((point) => point.unique_id === GATE_PORT_1), "the gate itself");
+
+    assert.deepEqual(terminalInput(pedestrian, "dps"), { "state": false, "wired": true });
+    assert.deepEqual(terminalInput(gate, "dps"), { "state": true, "wired": true });
+    assert.equal(pedestrian["device_id"], GATE_ID, "and both name the gate hub as their hardware");
   });
 
   test("leaves the source records untouched", () => {
@@ -869,10 +905,11 @@ describe("selectAccessPoints", () => {
     assert.deepEqual(points.map((point) => point.unique_id), EAH_EXTENSIONS, "and the eight that do expand are the ports, in delivered order");
   });
 
-  test("expands a port extension carrying no targets with the fallbacks, because the port is there whether or not a door is bound to it", () => {
+  test("expands a port binding no door into nothing, and one naming its door alone with the fallbacks", () => {
 
-    /* A port the controller names without naming a door for it, which no capture holds and which the expansion still has to answer for. It exercises every
-     * fallback at once, carrying none of the port fields the mapping reads, so the synthesized point falls back on the hub for all three of them.
+    /* Two ports no capture holds. One names no door, so it binds nothing and expands into nothing: a door command through it would have no door to resolve to.
+     * The other binds the garage door, the one door the hub leaves unbound, and names neither its target nor its port, so its point falls back on the hub for
+     * the name and the model label.
      */
     const bootstrap = structuredClone(accessBootstrapEahFixture);
     const hub = bootstrap.device_groups?.[0]?.[0];
@@ -881,15 +918,16 @@ describe("selectAccessPoints", () => {
 
     const { source_id: _sourceId, target_name: _targetName, target_value: _targetValue, ...bare } = hub.extensions[0];
 
-    hub.extensions.push({ ...bare, "unique_id": "00000000-0000-4000-8000-000000000001" });
+    hub.extensions.push({ ...bare, "unique_id": "00000000-0000-4000-8000-000000000000" },
+      { ...bare, "target_value": EAH_DOOR_GARAGE, "unique_id": "00000000-0000-4000-8000-000000000001" });
 
     const points = selectAccessPoints(applyBootstrap(createInitialState(), bootstrap));
     const synthetic = points.at(-1);
 
-    assert.equal(points.length, 9, "a port extension the mapping has no port fields for is still expanded");
+    assert.equal(points.length, 9, "the port binding no door is not expanded, and the one binding the garage door is");
     assert.equal(synthetic?.unique_id, "00000000-0000-4000-8000-000000000001");
     assert.equal(synthetic.alias, "Unknown", "with no target name, the alias falls back");
-    assert.equal(synthetic.location_id, EAH_ROOT, "with no target value, the location stays the hub's own");
+    assert.equal(synthetic.location_id, EAH_DOOR_GARAGE, "the location is the door the port binds");
     assert.equal(synthetic.display_model, "EAH 8", "and with no port, the model label gains no suffix");
   });
 
@@ -931,15 +969,16 @@ describe("selectAccessPoints", () => {
     assert.equal(after.length, 7);
   });
 
-  test("recomputes when the topology root changes", () => {
+  test("keeps its answer through a change that leaves the devices map alone", () => {
 
+    // Which doors a record drives through its bindings is a fact of the record, so the expansion is keyed on the devices map alone and a rename of the building
+    // wakes nothing observing it.
     const state = stateFrom(accessBootstrapEahFixture);
     const before = selectAccessPoints(state);
     const renamedRoot = reduce(state, locationChange(EAH_ROOT, "Renamed Building"));
 
     assert.ok(Object.is(renamedRoot.devices, state.devices), "the rename left the devices map alone");
-    assert.ok(!Object.is(before, selectAccessPoints(renamedRoot)), "a root-only change refreshes the expansion");
-    assert.deepEqual(selectAccessPoints(renamedRoot).map((point) => point.unique_id), EAH_EXTENSIONS);
+    assert.ok(Object.is(before, selectAccessPoints(renamedRoot)), "a root-only change leaves the expansion's reference standing");
   });
 
   test("keeps two independently-advancing states in separate cache entries", () => {
@@ -952,6 +991,21 @@ describe("selectAccessPoints", () => {
     assert.ok(!Object.is(firstInitial, secondInitial), "two separately-built states are two cache entries");
     assert.ok(Object.is(firstInitial, selectAccessPoints(first)), "the first state's result survived a read of the second");
     assert.ok(Object.is(secondInitial, selectAccessPoints(second)), "the second state's result survived a read of the first");
+  });
+
+  test("answers each door beside its hub through the entries, by the very records and on the same reference terms", () => {
+
+    // The registry mints every door's handle from these entries, so they hold the records the expansion answers and keep their reference as the records do.
+    const state = stateFrom(accessBootstrapEahFixture);
+    const points = selectAccessPoints(state);
+    const entries = selectAccessPointEntries(state);
+    const renamedRoot = reduce(state, locationChange(EAH_ROOT, "Renamed Building"));
+
+    assert.equal(entries.length, points.length);
+    assert.ok(entries.every((entry, index) => Object.is(entry.record, points[index])), "each entry carries the very record the expansion answers");
+    assert.ok(entries.every((entry) => entry.hubId === EAH_ID), "and names the captured hub as its hardware");
+    assert.ok(Object.is(entries, selectAccessPointEntries(state)), "repeat reads of an unchanged state return the identical entries");
+    assert.ok(Object.is(entries, selectAccessPointEntries(renamedRoot)), "a root-only change leaves the entries' reference standing");
   });
 
   test("an unrelated device changing leaves each port object reference-identical", () => {
@@ -981,12 +1035,13 @@ describe("selectAccessPoints", () => {
 
     assert.ok(hub?.extensions, "the first Enterprise hub carries its port extensions");
 
-    const template = hub.extensions[0];
+    const [ template, templateB ] = hub.extensions;
 
-    assert.ok(template, "the hub carries a port extension to clone");
+    assert.ok(template && templateB, "the hub carries port extensions to clone");
 
-    const siblingPort = { ...structuredClone(template), "unique_id": SECOND_EAH_PORT };
-    const sibling = { ...structuredClone(hub), "alias": "Sibling Access Hub", "extensions": [siblingPort], "unique_id": SECOND_EAH_HUB };
+    const siblingPorts = [ { ...structuredClone(template), "device_id": SECOND_EAH_HUB, "unique_id": SECOND_EAH_PORT },
+      { ...structuredClone(templateB), "device_id": SECOND_EAH_HUB, "unique_id": SECOND_EAH_PORT_B } ];
+    const sibling = { ...structuredClone(hub), "alias": "Sibling Access Hub", "extensions": siblingPorts, "unique_id": SECOND_EAH_HUB };
 
     bootstrap.device_groups?.[0]?.push(sibling);
 

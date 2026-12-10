@@ -20,9 +20,9 @@ every model but one reports, or, on a UA Ultra, which detects no circuits at all
 
 Which terminals a device carries is what the captures establish rather than what a model name implies, so this answers per record. A UA Hub carries all four -
 its door position sensor, its remote release, its request to enter, and its request to exit. A UA Hub Door Mini and a UA Ultra carry the position sensor and the
-request to exit of their one door port. A port of an Enterprise Access Hub carries its own two, and the whole hub carries none that can be named without
-ambiguity: eight ports speak the same terminals, so the hub itself answers with no evidence and its per-port access points answer instead. A reader carries
-none, and answers nothing for every terminal.
+request to exit of their one door port. A door of a hub driving several carries the terminals its own port binding selects, and the whole hub carries none that
+can be named without ambiguity: its doors each speak a position sensor, so the hub itself answers with no evidence and its per-door access points answer instead.
+A reader carries none, and answers nothing for every terminal.
 
 The absent answer covers the situations a caller wants to tell apart from a terminal with nothing wired to it, and they are deliberately not collapsed together.
 The record may carry none of the terminal's keys; it may carry no configuration rows at all, which is every record a token-only census produced until a device
@@ -47,7 +47,7 @@ contact reads `on` depends on how an installer wired and mounted it, exactly as 
 
 | Parameter | Type | Description |
 | ------ | ------ | ------ |
-| `device` | [`AccessStateDevice`](../type-aliases/AccessStateDevice.md) | Any device configuration record (only its configuration rows, its extensions, and its port identity are read). |
+| `device` | [`AccessStateDevice`](../type-aliases/AccessStateDevice.md) | Any device configuration record (only its configuration rows and its extensions are read). |
 | `input` | `"dps"` \| `"rel"` \| `"ren"` \| `"rex"` | Which terminal to read, from [ACCESS\_TERMINAL\_INPUTS](../variables/ACCESS_TERMINAL_INPUTS.md). |
 
 ## Returns

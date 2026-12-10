@@ -41,7 +41,7 @@ for(const device of client.devices) {
   console.log(device.name, device.isOnline ? "online" : "offline");
 }
 
-// Hubs drive doors, so the door commands live on them. Each door-serving port of an Enterprise Access Hub is its own handle on client.accessPoints.
+// Hubs drive doors, so the door commands live on them. Each door of a hub that drives several is its own handle on client.accessPoints.
 await client.hubs[0]?.unlock();
 ```
 

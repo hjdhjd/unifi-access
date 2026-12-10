@@ -3,8 +3,9 @@
  * device.ts: `ufa device <restart|settings|state|update>` - the device command group: the fleet restart policy, per-device access methods, the readings listing,
  * and the direct config write.
  */
-import { ACCESS_METHODS, ACCESS_TERMINAL_INPUTS, AccessAbortedError, AccessDeclinedError, accessMethodStates, formatErrorChain, isPlainObject } from "../../../index.ts";
-import type { AccessDevice, AccessDeviceConfigPayload, AccessHub, AccessMethod, AccessPortBinding, AccessTerminalInput,
+import { ACCESS_METHODS, ACCESS_TERMINAL_INPUTS, AccessAbortedError, AccessDeclinedError, accessMethodStates, formatErrorChain, isHub, isPlainObject,
+  portBindings } from "../../../index.ts";
+import type { AccessClient, AccessDevice, AccessDeviceConfigPayload, AccessHub, AccessMethod, AccessPortBinding, AccessTerminalInput,
   AccessTerminalInputFacts } from "../../../index.ts";
 import { COMMON_OPTIONS, CliError, SCRUB_OPTION, commandList, createDocumentScrubber, groupCommand, isMember, parseApiOverride,
   refuseDocumentFlags } from "../shared.ts";
@@ -26,6 +27,7 @@ const RESTART_USAGE = [
   "",
   "A device that is already rebooting, or that the controller reports as disconnected, is skipped with a note rather than commanded.",
   "Attached devices are restarted before the hubs that carry them, so every restart command is delivered while its carrier is still up.",
+  "A door of a hub that drives several has no hardware of its own, so naming one restarts that hub and every door it drives.",
   "",
   "Options:",
   "  --debug     Emit the library's debug logging to stderr.",
@@ -49,16 +51,17 @@ interface RestartTarget {
   isConnected: boolean;
   isRebooting: boolean;
   name: string;
+  restartsHub: boolean;
   uplinkId: string | null;
 }
 
-// Take the plain-value snapshot of one device handle.
-function snapshotTarget(device: AccessDevice): RestartTarget {
+// Take the plain-value snapshot of one device handle. A door of a hub driving several is an access point, and its restart reaches that whole hub.
+function snapshotTarget(client: AccessClient, device: AccessDevice): RestartTarget {
 
   const config = device.config;
 
   return { device, id: device.id, isConnected: config.is_connected, isRebooting: config.is_rebooting === true, name: device.name,
-    uplinkId: device.uplinkId };
+    restartsHub: client.accessPoint(device.id) !== undefined, uplinkId: device.uplinkId };
 }
 
 /**
@@ -97,8 +100,10 @@ const restartHandler = async (ctx: CommandContext): Promise<void> => {
   // A one-shot action, so the periodic bootstrap-refresh failsafe is switched off: we connect, issue the restarts, and exit.
   await using client = await ctx.openClient({ credentials, debug: values.debug === true, refreshIntervalMs: false, signal: ctx.signal });
 
-  // The keyword is tested before name resolution, so it wins over a device that shares its name.
-  const snapshots = ((target === "all") ? allTargets(client) : [findTarget(client, target)]).map(snapshotTarget);
+  /* The keyword is tested before name resolution, so it wins over a device that shares its name. It walks the hardware rather than every addressable target,
+   * because each door of a hub driving several restarts that hub: walking the doors as well would restart one hub once per door while it is already going down.
+   */
+  const snapshots = ((target === "all") ? client.devices : [findTarget(client, target)]).map((device) => snapshotTarget(client, device));
   const restartable: RestartTarget[] = [];
 
   for(const candidate of snapshots) {
@@ -144,7 +149,7 @@ const restartHandler = async (ctx: CommandContext): Promise<void> => {
       // eslint-disable-next-line no-await-in-loop
       await candidate.device.restart({ signal: ctx.signal });
 
-      ctx.output.line(candidate.name + " (" + candidate.id + ") - restarting.");
+      ctx.output.line(candidate.name + " (" + candidate.id + ") - restarting" + (candidate.restartsHub ? " the hub that drives it." : "."));
     } catch(error) {
 
       // A Ctrl-C surfaces as the restart throwing the library's abort error, and that ends the whole command through the entry point's cascade. Every other failure
@@ -487,8 +492,9 @@ interface DeviceReadings {
 
   // Each access method the device's configuration rows establish a state for, keyed by the library's own name, as the device handle hands them over.
   accessMethods: Partial<Readonly<Record<AccessMethod, boolean>>>;
-  /* The bindings as the library hands them over, in the controller's own delivery order, present for a hub handle and absent for anything else. An empty list is a
-   * hub whose ports bind no door, which is a different statement from a device that has no ports to bind.
+  /* The bindings as the library hands them over, in the controller's own delivery order, present for a hub-capable record and absent for anything else - a hub
+   * driving several doors lists every port it binds, though it has no hub handle of its own. An empty list is a hub whose ports bind no door, which is a different
+   * statement from a device that has no ports to bind.
    */
   bindings?: readonly AccessPortBinding[];
   id: string;
@@ -509,11 +515,14 @@ type EstablishedFacts = Exclude<AccessTerminalInputFacts, { wired?: undefined }>
 type EstablishedTerminal = readonly [ AccessTerminalInput, EstablishedFacts ];
 
 // Take the plain-value snapshot of one device handle. Every value comes off the handle's own getters, so this listing reads the devices tier exactly as the
-// sibling leaves do and never reaches past it into the state model. The hub handle arrives as an argument because resolving it is the one thing this cannot do
-// from a device handle alone, and a device that drives no door has none.
+// sibling leaves do and never reaches past it into the state model but for the bindings, which the library's own read takes off the record so a hub driving
+// several doors, which has no hub handle, lists them too. The hub handle arrives as an argument because resolving it is the one thing this cannot do from a device
+// handle alone, and a device that drives no door has none.
 function snapshotReadings(device: AccessDevice, hub: AccessHub | undefined): DeviceReadings {
 
-  return { accessMethods: device.accessMethodStates, bindings: hub?.portBindings, id: device.id, isOnline: device.isOnline,
+  const config = device.config;
+
+  return { accessMethods: device.accessMethodStates, bindings: isHub(config) ? portBindings(config) : undefined, id: device.id, isOnline: device.isOnline,
     isTamperCapable: device.isTamperCapable, name: device.name, tamperState: device.tamperState,
     terminals: (hub === undefined) ? undefined : ACCESS_TERMINAL_INPUTS.map((input) => [ input, hub.terminalInput(input) ] as const).filter(established),
     uplinkId: device.uplinkId };

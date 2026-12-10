@@ -58,7 +58,7 @@ I welcome inputs and perspective, particularly around hardware I cannot test aga
 | Name | Description |
 | ------ | ------ |
 | [AccessDevice](interfaces/AccessDevice.md) | A device on the controller, as a live projection with the write-through command surface every modeled device supports. |
-| [AccessHub](interfaces/AccessHub.md) | A hub-capable device, as a live projection carrying the commands that act on the door it drives. |
+| [AccessHub](interfaces/AccessHub.md) | A hub-capable device driving one door, as a live projection carrying the commands that act on that door. |
 | [AccessLockRule](type-aliases/AccessLockRule.md) | The rule that governs how a door's lock behaves until something changes it. |
 
 ## State
@@ -71,12 +71,11 @@ I welcome inputs and perspective, particularly around hardware I cannot test aga
 | [deviceAccessMethodStates](functions/deviceAccessMethodStates.md) | What a device's own configuration rows say about each access method, by name: `true` for a method its row reports enabled, `false` for one reported disabled, and no entry where nothing has established a reading. |
 | [deviceDisplayName](functions/deviceDisplayName.md) | A device's display name: the alias an administrator gave it when there is one, and the controller's own name for the hardware otherwise. |
 | [isCamera](functions/isCamera.md) | Whether a device is camera-class hardware - a device built on a camera, whose access methods the controller keeps on its camera configuration endpoint rather than on the settings collection every other device takes them on. |
-| [isEnterpriseHubRecord](functions/isEnterpriseHubRecord.md) | Whether a device record is an Enterprise Access Hub the building hosts directly - the multi-port hardware [selectAccessPoints](functions/selectAccessPoints.md) expands into one access point per door-serving port. |
 | [isHub](functions/isHub.md) | Whether a device acts as a hub - hardware that drives a door's lock, as opposed to a reader that only presents credentials to one. |
 | [isReader](functions/isReader.md) | Whether a device acts as a reader - hardware that presents credentials to a door, as opposed to a hub that drives its lock. |
 | [isTamperCapable](functions/isTamperCapable.md) | Whether a device's hardware can detect tampering - a unit that reports being opened, or pulled off the mount it was installed on. |
 | [portBindings](functions/portBindings.md) | The doors a hub's ports are bound to: one binding per port that names a door, in the order the controller delivered them. |
-| [selectAccessPoints](functions/selectAccessPoints.md) | The logical access points: one entry per door-serving port of each Enterprise Access Hub the building hosts, presented as a device in its own right so that a consumer sees one piece of hardware per door rather than one hub standing in for eight of them. |
+| [selectAccessPoints](functions/selectAccessPoints.md) | The logical access points: one entry per door of each hub that drives several, presented as a device in its own right so that a consumer sees one piece of hardware per door rather than one hub standing in for all of them. |
 | [selectController](functions/selectController.md) | The controller's own information document, or `null` before one has been fetched. Read through a selector rather than off the state directly so that every consumer of the controller record - including the client's own convenience getter - reaches it the one way. |
 | [selectControllerName](functions/selectControllerName.md) | The controller's display name, or `null` before its information document has been fetched. This is the host's own hostname - the name an administrator gave the console, and the one that matches what the controller's interface shows - rather than the hardware shortname beside it, which names the model. |
 | [selectControllerUptime](functions/selectControllerUptime.md) | The controller host's uptime in seconds, or `null` before its information document has been fetched. |
@@ -112,14 +111,17 @@ I welcome inputs and perspective, particularly around hardware I cannot test aga
 
 | Name | Description |
 | ------ | ------ |
+| [AccessHubDoorScopeSource](interfaces/AccessHubDoorScopeSource.md) | What the door-scope read reads off a device record: its port bindings, each beside the identity of the extension carrying it and the hardware that extension belongs to, and the record's own identity and placement for the hub that binds no port. |
 | [AccessPortBinding](interfaces/AccessPortBinding.md) | One port-to-door binding: which door a hub's port is bound to, what the controller calls the thing at the other end of it, and which port it is. |
 | [AccessActorType](type-aliases/AccessActorType.md) | Who or what an action is attributed to. |
+| [AccessHubDoorScope](type-aliases/AccessHubDoorScope.md) | One door a hub drives, as [hubDoorScopes](functions/hubDoorScopes.md) answers it: the door, the hardware that drives it, and, where a port binding names the door, that binding and the identity of the port extension carrying it. |
 | [AccessTerminalInputFacts](type-aliases/AccessTerminalInputFacts.md) | What a terminal read established, shaped so that the coupling rules between its members cannot be violated. |
 | [ACCESS\_AUTHENTICATION\_TYPES](variables/ACCESS_AUTHENTICATION_TYPES.md) | What each of an unlock's authentication types means, in words fit to show a person. |
 | [ACCESS\_DOORBELL\_REASON\_CODES](variables/ACCESS_DOORBELL_REASON_CODES.md) | What each of a doorbell call's reason codes means, in words fit to show a person. |
 | [ACCESS\_METHODS](variables/ACCESS_METHODS.md) | Every access method a device can be switched by name - the ways a credential presented at a reader can open a door: `face` face unlock, `mobile` an unlock from the UniFi Access mobile app over Bluetooth, `nfc` an NFC card, `pin` a PIN entered at the keypad, `qr` a QR code, `touchPass` a Touch Pass held in a phone's wallet, and `wave` a hand wave at the reader. |
 | [ACCESS\_TERMINAL\_INPUTS](variables/ACCESS_TERMINAL_INPUTS.md) | Every terminal a hub reports about: `dps` the door position sensor, `rel` the remote release, `ren` the request to enter, and `rex` the request to exit. |
 | [PORT\_EXTENSION](variables/PORT_EXTENSION.md) | The extension a hub binds one of its ports through. A hub records which door each of its ports serves under this name, with the door identity as the extension's target and the port's own configuration - the terminal catalog's duty selector among it - in the entries beside it. |
+| [hubDoorScopes](functions/hubDoorScopes.md) | The doors a hub drives, one scope per distinct door, in the order the controller delivered the bindings naming them. |
 | [isMacAddress](functions/isMacAddress.md) | Whether a value is a hardware address. The accepted spellings are the six pairs joined by colons, the twelve digits run together, the six pairs joined by hyphens, and the three quads joined by dots, in either case. |
 | [normalizeActorType](functions/normalizeActorType.md) | Fold an actor type into the library's single spelling of it. |
 | [normalizeMacAddress](functions/normalizeMacAddress.md) | Fold a hardware address into the library's single spelling of it: uppercase, with no separators. Every spelling [isMacAddress](functions/isMacAddress.md) accepts folds the same way, whether the digits are joined by colons, by hyphens, by dots, or by nothing at all. |
@@ -347,6 +349,7 @@ I welcome inputs and perspective, particularly around hardware I cannot test aga
 | [AccessLogging](interfaces/AccessLogging.md) | Logging interface, leveraging what we do for Homebridge and elsewhere as a good template. |
 | [AccessOfficialPagination](interfaces/AccessOfficialPagination.md) | The pagination a list endpoint reports beside its results. It sits at the top level of the envelope rather than inside the results, on every paginated endpoint the wire has been observed to answer - including the one the reference documents as nesting it, which it does not. |
 | [AccessOfficialResult](interfaces/AccessOfficialResult.md) | The result of one official request: the payload the endpoint returned, and the pagination beside it when the endpoint paginates. |
+| [AccessPortBindingSource](interfaces/AccessPortBindingSource.md) | What the port-binding reads read off a device record. |
 | [AccessUserConfigInterface](interfaces/AccessUserConfigInterface.md) | A semi-complete description of the UniFi Access user JSON, as returned for the authenticated user. |
 | [AccessUserGroupConfigInterface](interfaces/AccessUserGroupConfigInterface.md) | A description of a UniFi Access user group JSON, the organizational unit a user belongs to. |
 | [AccessUserRoleConfigInterface](interfaces/AccessUserRoleConfigInterface.md) | A description of a UniFi Access user role JSON, the named privilege level assigned to a user. `level` orders roles against each other, and `system_role` marks the roles the controller ships rather than ones an administrator created. |

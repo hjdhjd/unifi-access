@@ -404,14 +404,15 @@ export class AccessClient implements AsyncDisposable {
    *
    * **A token-only client is a first-class client with a smaller surface, not a degraded one.** What a token reaches on the wire is exactly what it exposes. Its
    * device and door inventory is seeded from the official API's own listings, so `devices`, `hubs`, `device()`, and `hub()` answer with records carrying what those
-   * listings establish and the members a device notification may write onto them, and nothing else. `accessPoints` reads empty and an Enterprise Access Hub is
-   * withheld from the hub views, because the per-port expansion and the hub's own placement are read from topology the listing does not carry. A hub's door
-   * commands take the official path, `close()` among them as the gate control command, while `restart()`, `updateDevice()`, and `fetchBootstrap` refuse with a
-   * capability error. The device listing needs device viewing as well, and a token refused it connects with an empty inventory and says so once in the log.
-   * `isAdmin`, `controllerName`, and `controllerInfo` read `null`, because a token has no account whose privilege could be determined and the controller document
-   * is not something the published API serves. Restart detection is inert for that same reason - it watches the controller document's uptime, and there is none -
-   * while recovery from a dropped notification channel runs exactly as it does in any other mode. Door state and the inventory are seeded from the official reads,
-   * corrected live by the official notification socket, and re-read by the refresh failsafe and on recovery.
+   * listings establish and the members a device notification may write onto them, and nothing else. `accessPoints` reads empty, because the listing carries no
+   * port bindings to expand, and a hub is a hub handle where the listing places it at a door and absent from the hub views where it places it at the building, a
+   * placement no capture has shown the listing giving a multi-door hub. A hub's door commands take the official path, `close()` among them as the gate control
+   * command, while `restart()`, `updateDevice()`, and `fetchBootstrap` refuse with a capability error. The device listing needs device viewing as well, and a token
+   * refused it connects with an empty inventory and says so once in the log. `isAdmin`, `controllerName`, and `controllerInfo` read `null`, because a token has no
+   * account whose privilege could be determined and the controller document is not something the published API serves. Restart detection is inert for that same
+   * reason - it watches the controller document's uptime, and there is none - while recovery from a dropped notification channel runs exactly as it does in any
+   * other mode. Door state and the inventory are seeded from the official reads, corrected live by the official notification socket, and re-read by the refresh
+   * failsafe and on recovery.
    *
    * @param opts - The controller address, at least one identity, and the optional injected dependencies.
    *
@@ -975,7 +976,7 @@ export class AccessClient implements AsyncDisposable {
     return this.#registry.hubs();
   }
 
-  /** Every door-serving port of every Enterprise Access Hub, as live handles - one per door the hardware drives. */
+  /** Every door of every hub that drives several, as live handles - one per door the hardware drives. */
   get accessPoints(): readonly AccessHub[] {
 
     return this.#registry.accessPoints();
@@ -994,8 +995,8 @@ export class AccessClient implements AsyncDisposable {
   }
 
   /**
-   * Look up a hub by identity, or `undefined` when the current state holds no hub-capable device under it. A building-hosted Enterprise Access Hub answers
-   * `undefined` here; reach its doors through {@link AccessClient.accessPoint}.
+   * Look up a hub that drives one door by identity, or `undefined` when the current state holds no hub-capable device under it driving exactly one door. A hub
+   * driving several doors answers `undefined` here; reach its doors through {@link AccessClient.accessPoint}.
    *
    * @param id - The device's `unique_id`.
    *
@@ -1007,11 +1008,11 @@ export class AccessClient implements AsyncDisposable {
   }
 
   /**
-   * Look up one door-serving port of an Enterprise Access Hub by the port's own identity, or `undefined` when no such port exists.
+   * Look up one door of a hub that drives several by the identity of the port binding it, or `undefined` when no such door exists.
    *
-   * @param id - The port's `unique_id`.
+   * @param id - The port extension's `unique_id`.
    *
-   * @returns A live hub handle over that port, or `undefined`.
+   * @returns A live hub handle over that door, or `undefined`.
    */
   accessPoint(id: string): AccessHub | undefined {
 

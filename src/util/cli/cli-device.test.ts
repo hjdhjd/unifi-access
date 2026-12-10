@@ -16,17 +16,28 @@ const ULTRA_ID = "02ffee000004";
 
 describe("the device restart command", () => {
 
-  test("the all keyword restarts every device in the union and reports each one", async () => {
+  test("the all keyword restarts each piece of hardware once, never a door of a hub driving several", async () => {
 
-    const { calls, client } = makeFakeClient({ accessPoints: [{ id: "port-1", name: "EAH Port 1" }],
+    // A door's restart reaches the hub that drives it, so walking the doors as well would restart that hub once per door.
+    const { calls, client } = makeFakeClient({ accessPoints: [ { id: "port-1", name: "EAH Port 1" }, { id: "port-2", name: "EAH Port 2" } ],
       devices: [{ id: HUB_ID, name: "Acme Name 6" }] });
     const { ctx, lines } = makeCommandContext({ args: [ "restart", "all" ], calls, client });
 
     await device.run(ctx);
 
-    assert.deepEqual(calls.restarts, [ HUB_ID, "port-1" ]);
-    assert.equal(rendered(lines).length, 2);
-    assert.match(rendered(lines)[0] ?? "", /Acme Name 6 .* - restarting\./);
+    assert.deepEqual(calls.restarts, [HUB_ID]);
+    assert.deepEqual(rendered(lines), ["Acme Name 6 (" + HUB_ID + ") - restarting."]);
+  });
+
+  test("a named door of a hub driving several reports that the hub restarts", async () => {
+
+    const { calls, client } = makeFakeClient({ accessPoints: [{ id: "port-1", name: "EAH Port 1" }], devices: [{ id: HUB_ID, name: "Acme Name 6" }] });
+    const { ctx, lines } = makeCommandContext({ args: [ "restart", "EAH Port 1" ], calls, client });
+
+    await device.run(ctx);
+
+    assert.deepEqual(calls.restarts, ["port-1"]);
+    assert.deepEqual(rendered(lines), ["EAH Port 1 (port-1) - restarting the hub that drives it."]);
   });
 
   test("the keyword is tested before name resolution, so a device named all cannot shadow it", async () => {
@@ -361,9 +372,10 @@ describe("the device state command", () => {
 
   test("a device that is not a hub lists no terminals at all, whatever rows it carries", async () => {
 
-    // The same rows on a device the registry mints no hub handle for. Terminals are hub hardware, so the listing says nothing about them rather than reading the
-    // rows off a device that has no terminals to report.
-    const { calls, client } = makeFakeClient({ devices: [{ config: hub({ flags: UAH_ROWS }), id: READER_ID, name: "Back Reader" }] });
+    // The same rows on a device that is not hub-capable and so has no hub handle. Terminals and bindings are hub hardware, so the listing says nothing about
+    // either rather than reading the rows off a device that has none to report.
+    const reader = { ...hub({ flags: UAH_ROWS }), "capabilities": ["tamper_proofing"] };
+    const { calls, client } = makeFakeClient({ devices: [{ config: reader, id: READER_ID, name: "Back Reader" }] });
     const { ctx, lines } = makeCommandContext({ args: [ "state", "--json" ], calls, client });
 
     await device.run(ctx);
@@ -373,7 +385,7 @@ describe("the device state command", () => {
     assert.equal("terminals" in (parsed[READER_ID] ?? {}), false);
     assert.deepEqual(Object.keys(parsed[READER_ID] ?? {}), [ "online", "tamper", "uplink" ]);
 
-    const plain = makeFakeClient({ devices: [{ config: hub({ flags: UAH_ROWS }), id: READER_ID, name: "Back Reader" }] });
+    const plain = makeFakeClient({ devices: [{ config: reader, id: READER_ID, name: "Back Reader" }] });
     const rig = makeCommandContext({ args: ["state"], calls: plain.calls, client: plain.client });
 
     await device.run(rig.ctx);
@@ -435,6 +447,23 @@ describe("the device state command", () => {
 
     assert.deepEqual(parsed[HUB_ID]?.["bindings"], [{ "doorId": "d-1", "name": "Front Door", "port": "port1" }]);
     assert.deepEqual(Object.keys(parsed[HUB_ID]), [ "bindings", "online", "tamper", "terminals", "uplink" ]);
+  });
+
+  test("a hub driving several doors lists every port it binds, though it has no hub handle of its own", async () => {
+
+    // The whole record of a multi-door hub, which the registry withholds from the hub views: its bindings come off the record, and its terminals, which only a
+    // door's handle can name, are not listed.
+    const ports = [ ...BOUND_PORT, { ...BOUND_PORT[0], "source_id": "port2", "target_name": "Back Door", "target_value": "d-3" } ];
+    const { calls, client } = makeFakeClient({ devices: [{ config: hub({ extensions: ports, flags: PORT_ROWS }), id: HUB_ID, name: "The Hub" }] });
+    const { ctx, lines } = makeCommandContext({ args: [ "state", "--json" ], calls, client });
+
+    await device.run(ctx);
+
+    const parsed = parsedJson<Record<string, Record<string, unknown>>>(lines);
+
+    assert.deepEqual(parsed[HUB_ID]?.["bindings"], [ { "doorId": "d-1", "name": "Front Door", "port": "port1" },
+      { "doorId": "d-3", "name": "Back Door", "port": "port2" } ]);
+    assert.equal("terminals" in (parsed[HUB_ID] ?? {}), false);
   });
 
   /* A reader's access-method rows, filed the way the controller files them: one row per key under the access-method tag. The rows below carry a mobile key the

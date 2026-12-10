@@ -115,6 +115,21 @@ describe("door resolution", () => {
       name: "CliError" });
   });
 
+  test("a hub with no hub handle is refused by how many doors it drives, rather than called no hub", () => {
+
+    // Two hub-capable records the registry mints no hub handle for: one whose ports bind two doors, and one standing at the building with no port bound.
+    const port = (id: string, door: string): Record<string, unknown> => ({ "device_id": "ent-1", "extension_name": "port_setting", "target_value": door,
+      "unique_id": id });
+    const multiDoor = { config: { "capabilities": ["is_hub"], "extensions": [ port("p-1", "door-1"), port("p-2", "door-2") ], "location_id": "building",
+      "unique_id": "ent-1" }, id: "ent-1", name: "Enterprise" };
+    const doorless = { config: { "capabilities": ["is_hub"], "location_id": "building", "unique_id": "lift-1" }, id: "lift-1", name: "Lift" };
+    const { client } = makeFakeClient({ ...HUB_SPEC, devices: [ ...HUB_SPEC.devices, multiDoor, doorless ] });
+
+    assert.throws(() => findDoorTarget(asAccessClient(client), "Enterprise"), { exitCode: 2,
+      message: "\"Enterprise\" drives several doors - name the door to command, or the port that drives it.", name: "CliError" });
+    assert.throws(() => findDoorTarget(asAccessClient(client), "Lift"), { exitCode: 2, message: "\"Lift\" is a hub that drives no door.", name: "CliError" });
+  });
+
   test("a door resolves by id, then by name, then by full name, each case-insensitively", () => {
 
     const { client } = makeFakeClient(HUB_SPEC);

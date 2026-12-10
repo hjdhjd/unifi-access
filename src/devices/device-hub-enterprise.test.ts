@@ -1,16 +1,31 @@
 /* Copyright(C) 2019-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * device-hub-enterprise.test.ts: Tests for the Enterprise Access Hub port matrix - each port surfacing as its own handle while the whole-hub record stays out of
- * the hub views, the door a given port addresses, and the uplink each synthesized port and the hardware carrying it report.
+ * device-hub-enterprise.test.ts: Tests for the multi-door hub matrix - each door surfacing as its own handle while the whole-hub record stays out of the hub
+ * views, the door a given handle addresses and the hardware its writes go to, a held handle whose record changed door count, and the uplink each synthesized door
+ * and the hardware carrying it report.
  */
-import { EAH_DOOR_2, EAH_GARAGE_HUB_ID, EAH_ID, EAH_PORT_2, EAH_PORT_3, MINI_ID, READER_ID, UAH_ID } from "../protocol/capture.helpers.ts";
+import { EAH_DOOR_2, EAH_DOOR_GARAGE, EAH_GARAGE_HUB_ID, EAH_ID, EAH_PORT_2, EAH_PORT_3, MINI_ID, READER_ID, UAH_ID, classifyAs,
+  findPacket } from "../protocol/capture.helpers.ts";
+import { SUCCESS, deviceFixture, doorStateEvent, intercept } from "./device.helpers.ts";
 import { accessBootstrap2026Fixture, accessBootstrapEahFixture } from "../protocol/topology.fixtures.ts";
 import { describe, test } from "node:test";
-import { deviceFixture, doorStateEvent, intercept } from "./device.helpers.ts";
 import { expectAt, present, settle, settleUntil } from "homebridge-plugin-utils/testing";
+import { AccessCapabilityError } from "../errors.ts";
+import { AccessDeviceRegistry } from "./registry.ts";
+import type { AccessOfficialLockRule } from "../official/spaces.ts";
+import type { AccessRoutingView } from "../client/routing.ts";
+import type { AccessTypedEvent } from "../protocol/events.ts";
 import assert from "node:assert/strict";
 
-describe("the Enterprise Access Hub port matrix", () => {
+// The captured ring specimen, a reader's call, as though the named hardware had rung: the device it names is the member the reply's guard and path read.
+const ringOf = (device: string): Extract<AccessTypedEvent, { kind: "doorbellRing" }> => {
+
+  const ring = classifyAs(findPacket((entry) => entry.event === "access.remote_view", "the historical ring specimen"), "doorbellRing");
+
+  return { ...ring, payload: { ...ring.payload, "device_id": device } };
+};
+
+describe("the multi-door hub matrix", () => {
 
   test("every port surfaces as its own handle while the whole-hub record is withheld from the hub views", () => {
 
@@ -26,7 +41,7 @@ describe("the Enterprise Access Hub port matrix", () => {
 
     // It stays fully reachable for configuration, which is what makes the withholding a routing decision rather than a hidden record.
     assert.equal(registry.device(EAH_ID)?.id, EAH_ID);
-    assert.equal(registry.device(EAH_ID)?.config.device_type, "UAH-Ent");
+    assert.equal(registry.device(EAH_ID)?.config.extensions?.length, points.length, "its record carries every port the handles split");
 
     assert.equal(registry.accessPoint(EAH_PORT_2)?.id, EAH_PORT_2);
     assert.equal(registry.accessPoint("no-such-port"), undefined);
@@ -55,18 +70,142 @@ describe("the Enterprise Access Hub port matrix", () => {
       [ "/proxy/access/api/v2/location/" + door2 + "/unlock", "/proxy/access/api/v2/location/" + door3 + "/unlock" ]);
   });
 
-  test("a port's device-scoped command keys on the port's own identity", async () => {
+  test("a door's device-addressed writes go to the hub's own hardware, naming the door where the request does", async () => {
 
     const fixture = deviceFixture(accessBootstrapEahFixture);
     const port2 = present(fixture.registry.accessPoint(EAH_PORT_2), "port 2");
 
     assert.equal(port2.config.unique_id, EAH_PORT_2, "the handle reads the synthesized record rather than the hub's");
+    assert.equal(port2.id, EAH_PORT_2, "and keeps the port's own identity");
+    assert.equal(port2.hubId, EAH_ID, "while its hardware is the hub's");
 
-    intercept(fixture, { method: "PUT", path: "/proxy/access/api/v2/device/" + EAH_PORT_2 + "/lock_rule?get_result=true&location_id=" + EAH_DOOR_2 });
+    intercept(fixture, { method: "PUT", path: "/proxy/access/api/v2/device/" + EAH_ID + "/lock_rule?get_result=true&location_id=" + EAH_DOOR_2 });
+    intercept(fixture, { body: SUCCESS, method: "PUT", path: "/proxy/access/api/v2/device/" + EAH_ID + "/restart" });
+    intercept(fixture, { method: "PUT", path: "/proxy/access/api/v2/device/" + EAH_ID + "/configs" });
+    intercept(fixture, { method: "PUT", path: "/proxy/access/api/v2/device/" + EAH_ID + "/settings" });
 
     await port2.setLockRule({ type: "reset" });
+    await port2.restart();
+    await port2.updateDevice({ "alias": "Test Name 99" });
+    await port2.setAccessMethod("nfc", true);
 
-    assert.ok(fixture.captured[0]?.path.startsWith("/proxy/access/api/v2/device/" + EAH_PORT_2 + "/"), "the lock rule is sent to the port's own device path");
+    assert.deepEqual(fixture.captured.map((request) => request.path), [
+      "/proxy/access/api/v2/device/" + EAH_ID + "/lock_rule?get_result=true&location_id=" + EAH_DOOR_2, "/proxy/access/api/v2/device/" + EAH_ID + "/restart",
+      "/proxy/access/api/v2/device/" + EAH_ID + "/configs", "/proxy/access/api/v2/device/" + EAH_ID + "/settings" ]);
+  });
+
+  test("every routing decision a door asks for names the hub's own hardware", async () => {
+
+    /* A routing view that records the device each request names and carries nothing, so the firmware floor, the official access-method write and every refusal
+     * the service would compose read the hub's identity rather than a port's, which has no firmware and no official settings of its own.
+     */
+    const fixture = deviceFixture(accessBootstrapEahFixture);
+    const named: string[] = [];
+    const record = async (request: { deviceId: string }): Promise<void> => {
+
+      named.push(request.deviceId);
+    };
+    const routing: AccessRoutingView = { routedAccessMethod: record, routedClose: record, routedDirect: record,
+      routedLockRule: async (request: { deviceId: string }): Promise<AccessOfficialLockRule> => {
+
+        named.push(request.deviceId);
+
+        return { "ended_time": 0, "type": "reset" };
+      }, routedSetLockRule: record, routedStop: record, routedUnlock: record };
+    const port2 = present(new AccessDeviceRegistry({ ...fixture.ctx, routing }).accessPoint(EAH_PORT_2), "port 2");
+
+    await port2.unlock();
+    await port2.close();
+    await port2.stop();
+    await port2.setLockRule({ type: "reset" });
+    await port2.lockRule();
+    await port2.setAccessMethod("nfc", true);
+    await port2.restart();
+    await port2.answerDoorbell(ringOf(EAH_ID));
+
+    assert.equal(named.length, 8);
+    assert.ok(named.every((device) => device === EAH_ID), "every request names the hub: " + named.join(", "));
+  });
+
+  test("a door's lock-rule read takes the official path alone, where a whole hub keeps its direct read", async () => {
+
+    // A credential-only client holds no official path, so a door of a multi-door hub has no way to read its rule: the hub's direct read names no door.
+    const fixture = deviceFixture(accessBootstrapEahFixture);
+    const port2 = present(fixture.registry.accessPoint(EAH_PORT_2), "port 2");
+
+    await assert.rejects(port2.lockRule(), AccessCapabilityError);
+    assert.equal(fixture.captured.length, 0, "nothing was sent to the hub's direct resource");
+
+    const garage = present(fixture.registry.hub(EAH_GARAGE_HUB_ID), "the garage door's UA Hub");
+
+    intercept(fixture, { body: JSON.stringify({ "code": 1, "codeS": "SUCCESS", "data": { "end_time_interval": 0, "type": "reset" }, "msg": "success" }),
+      method: "GET", path: "/proxy/access/api/v2/device/" + EAH_GARAGE_HUB_ID + "/lock" });
+
+    assert.deepEqual(await garage.lockRule(), { "ended_time": 0, "type": "reset" }, "the whole hub reads its door's rule directly");
+  });
+
+  test("a door answers its own hub's doorbell ring", async () => {
+
+    // The ring names the hub's hardware, which is the door handle's hardware too, so the guard compares the address rather than the port's own identity.
+    const fixture = deviceFixture(accessBootstrapEahFixture);
+    const port2 = present(fixture.registry.accessPoint(EAH_PORT_2), "port 2");
+    const ring = ringOf(EAH_ID);
+
+    intercept(fixture, { method: "POST", path: "/proxy/access/api/v2/device/" + EAH_ID + "/reply_remote" });
+
+    await port2.answerDoorbell(ring);
+
+    assert.deepEqual(fixture.captured.map((request) => request.path), ["/proxy/access/api/v2/device/" + EAH_ID + "/reply_remote"]);
+    await assert.rejects(port2.answerDoorbell(ringOf(EAH_GARAGE_HUB_ID)), TypeError, "and refuses a ring another hub's hardware raised");
+  });
+
+  test("a held whole-hub handle reads as absent once its record drives several doors", () => {
+
+    /* The garage door's UA Hub drives one door, so it is a hub handle. A refresh that binds two ports of it to two doors makes it a multi-door hub, and the handle
+     * held across that refresh reads as absent rather than commanding one of the two.
+     */
+    const { registry, store } = deviceFixture(accessBootstrapEahFixture);
+    const garage = present(registry.hub(EAH_GARAGE_HUB_ID), "the garage door's UA Hub");
+    const ports = present(store.snapshot().devices.get(EAH_ID)?.extensions, "the Enterprise hub's ports").slice(0, 2)
+      .map((port, index) => ({ ...port, "device_id": EAH_GARAGE_HUB_ID, "unique_id": "00000000-0000-4000-8000-00000000000" + String(index) }));
+
+    assert.equal(garage.doorId, EAH_DOOR_GARAGE);
+
+    store.dispatch({ eventName: "access.data.device.update", id: EAH_GARAGE_HUB_ID, kind: "deviceChanged", payload: { "extensions": ports } });
+
+    assert.equal(garage.peek(), undefined, "the held handle no longer reads a record");
+    assert.throws(() => garage.doorId, ReferenceError, "so a door command through it fails loudly rather than picking a door");
+    assert.equal(registry.hub(EAH_GARAGE_HUB_ID), undefined, "and the registry mints none for it");
+    assert.equal(registry.accessPoints().filter((point) => point.hubId === EAH_GARAGE_HUB_ID).length, 2, "its doors are access points now");
+  });
+
+  test("a door takes the hardware its port names as its address, rather than the record the port sits on", () => {
+
+    /* A port extension names the hardware it belongs to, and every write through its door's handle goes there. No capture holds a record whose ports name other
+     * hardware, so the row builds one from the captured hub to hold the address to the port's word rather than to the record carrying it.
+     */
+    const { registry, store } = deviceFixture(accessBootstrapEahFixture);
+    const ports = present(store.snapshot().devices.get(EAH_ID)?.extensions, "the Enterprise hub's ports").map((port) => ({ ...port, "device_id": "ffeeddccbbaa" }));
+
+    store.dispatch({ eventName: "access.data.device.update", id: EAH_ID, kind: "deviceChanged", payload: { "extensions": ports } });
+
+    assert.equal(present(registry.accessPoint(EAH_PORT_2), "port 2").hubId, "ffeeddccbbaa");
+  });
+
+  test("a held UA Hub handle reads as absent once its door leaves the state, because that door is its location", () => {
+
+    /* A UA Hub binds no port, so its one door is its own location, and once the state no longer holds that door the hub drives none. A Mini keeps its handle in the
+     * same case, because its port binding names its door whatever the state holds: the door rule takes a binding at its word and holds a location to the doors it knows.
+     */
+    const { registry, store } = deviceFixture(accessBootstrapEahFixture);
+    const garage = present(registry.hub(EAH_GARAGE_HUB_ID), "the garage door's UA Hub");
+
+    store.applyCensus({ devices: [], doorStates: [], doors: [...store.snapshot().doors.values()].filter((door) => door.unique_id !== EAH_DOOR_GARAGE) },
+      { complete: true });
+
+    assert.equal(garage.peek(), undefined, "the held handle no longer reads a record");
+    assert.equal(registry.hub(EAH_GARAGE_HUB_ID), undefined, "and the registry mints none for it");
+    assert.equal(registry.device(EAH_GARAGE_HUB_ID)?.id, EAH_GARAGE_HUB_ID, "while the hardware itself is still a device");
   });
 
   test("each port handle reads its own door's state and not a sibling's", () => {

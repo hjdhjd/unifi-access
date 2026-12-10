@@ -25,11 +25,11 @@
  */
 import { ACCESS_METHOD_KEYS, ACCESS_METHOD_ROW_TAG, readAccessMethodStates } from "../protocol/vocabulary.ts";
 import type { AccessControllerConfig, AccessDoorStateEntry, Nullable } from "../types/index.ts";
-import type { AccessState, AccessStateDevice, AccessStateRoot } from "../protocol/reducer.ts";
+import type { AccessHubDoorScope, AccessPortBinding } from "../protocol/port-bindings.ts";
+import type { AccessState, AccessStateDevice } from "../protocol/reducer.ts";
 import type { AccessTerminalInput, AccessTerminalInputFacts } from "../protocol/terminal-inputs.ts";
-import { portExtensionsOf, readPortBindings } from "../protocol/port-bindings.ts";
+import { boundDoorScopesOf, hubDoorScopes, readPortBindings } from "../protocol/port-bindings.ts";
 import type { AccessMethod } from "../protocol/vocabulary.ts";
-import type { AccessPortBinding } from "../protocol/port-bindings.ts";
 import { readTerminalInput } from "../protocol/terminal-inputs.ts";
 
 // The capability string a device carries when it acts as a hub - the controller's own marker for hardware that drives door locks rather than merely reading
@@ -52,17 +52,6 @@ const TAMPER_EVENT_KEY = "tamper_event";
 // it is tampered with. The hardware reports no tamper input while the setting is off, which is what makes the row a qualifier on the reading beside it.
 const TAMPER_ALERT_KEY = "tampering";
 
-// The device type of an Enterprise Access Hub, the multi-port hub that serves several doors from one piece of hardware through its extensions.
-const ENTERPRISE_HUB_DEVICE_TYPE = "UAH-Ent";
-
-// The access-point expansion's answer before a topology document has been applied. It is a frozen module-level constant so that every pre-bootstrap read returns the
-// identical reference and no observer is woken by a state that has nothing to report yet.
-const NO_ACCESS_POINTS: readonly AccessStateDevice[] = Object.freeze([]);
-
-// A state that has a topology root, which is what the access-point expansion needs in order to tell building-hosted hardware from door-hosted hardware, and what
-// gives its memo a second key to hang on.
-type RootedAccessState = AccessState & Readonly<{ root: AccessStateRoot }>;
-
 // The state references a selector's result depends on, in declaration order: one for a view derived from a single collection, two for a view that joins across two
 // independently-mutable ones.
 type MemoInputs = readonly [object] | readonly [object, object];
@@ -73,6 +62,31 @@ interface GroupingOptions {
   devices: Iterable<AccessStateDevice>;
   keyOf: (device: AccessStateDevice) => string;
   keys?: Iterable<string>;
+}
+
+/**
+ * One door of the access-point expansion, beside the hub its port binding names.
+ *
+ * The hub's address is the door scope's own `hubId`, kept as the door is synthesized: the expansion holds it at that moment, so a reader of the entry takes it as
+ * the scope named it rather than deriving it from the door record a second time. The registry mints each door's handle from an entry, so a handle's address is the
+ * one its binding named.
+ *
+ * @category State
+ */
+export interface AccessPointEntry {
+
+  /** The hardware the door's port belongs to, the port extension's `device_id`: the address every device-addressed write through the door's handle takes. */
+  readonly hubId: string;
+
+  /** The synthesized door record, the very object {@link selectAccessPoints} answers for the door. */
+  readonly record: AccessStateDevice;
+}
+
+// The expansion as its memo holds it: each door beside its hub and the door records alone, under one memo entry so each list is reference-stable on the same terms.
+interface AccessPointExpansion {
+
+  readonly entries: readonly AccessPointEntry[];
+  readonly records: readonly AccessStateDevice[];
 }
 
 /* The memo every view here is built on: a per-selector chain of `WeakMap` levels, one level per input reference, keyed in declaration order.
@@ -177,35 +191,41 @@ function titleCase(value: string): string {
   return value.replace(/(^\w|\s+\w)/g, (match) => match.toUpperCase());
 }
 
-// Whether a topology document has been applied. Narrowing on the way in is what lets the access-point expansion key its memo on the root's reference, which a null
-// root could never key.
-function isRooted(state: AccessState): state is RootedAccessState {
+// The first two doors a record drives, which is all a view asks of the door rule: none, one, or several. Stopping at the second spares a hub's remaining ports.
+function leadingDoorScopes(device: AccessStateDevice, doors: Pick<ReadonlySet<string>, "has">): readonly AccessHubDoorScope[] {
 
-  return state.root !== null;
+  return [...hubDoorScopes(device, doors).take(2)];
 }
 
 /**
- * Whether a device record is an Enterprise Access Hub the building hosts directly - the multi-port hardware {@link selectAccessPoints} expands into one access point
- * per door-serving port.
+ * The one door a hub-capable record drives, where it drives exactly one: the scope the hub views hold the record by, and the door a whole-hub handle commands.
  *
- * This is the one definition of that qualification, shared by the expansion and by the projection tier's hub accessors, which is what keeps the two complementary
- * by construction: a record is expanded into per-port handles exactly where it is withheld from the whole-hub handles, so no record is ever reachable through both
- * views and no record is reachable through neither. Two independent predicates could drift into leaving a record with either both views or none.
+ * Hub-capable records split three ways by how many doors the protocol tier's `hubDoorScopes` says they drive, and the split is what the registry's views follow. A
+ * record driving one door is a whole-hub handle, and this answers that door. A record driving several is withheld from the hub views and reached one door at a time
+ * through {@link selectAccessPoints}, because a door command issued through the whole record would have no one door to resolve to. A record driving none - an
+ * elevator controller, or a hub a token-only census placed at the building - is reachable through the device views alone. Every record stays in the device views
+ * whatever this answers.
  *
- * An Enterprise Access Hub also qualifies in a state with no topology root at all. Without a root there is no building identity to match its placement against and
- * no port extensions to expand, so a whole-hub handle would resolve its door to the hub's own location and command the wrong resource. Withholding it from the hub
- * views is the honest answer until a topology places it, and the per-port view answers empty there for the same reason.
+ * The split reads no model name, and a record's placement only when it binds no port, so a hub this library has never seen lands in the view its bindings call
+ * for the day it ships, and a hub whose record gains or loses a binding moves between the views at the dispatch that carries the change.
  *
  * @param device - Any device record the state holds.
- * @param state  - The current state, whose topology root supplies the building identity the scan matches against.
+ * @param state  - The current state, whose doors decide whether a hub binding no port drives the location it stands at.
  *
- * @returns `true` when the record is an Enterprise Access Hub the building hosts, or one no topology has placed.
+ * @returns The record's one door scope, or `undefined` for a record that is not hub-capable or drives no door or several.
  *
  * @category State
  */
-export function isEnterpriseHubRecord(device: AccessStateDevice, state: AccessState): boolean {
+export function soleHubDoor(device: AccessStateDevice, state: AccessState): AccessHubDoorScope | undefined {
 
-  return (device.device_type === ENTERPRISE_HUB_DEVICE_TYPE) && ((state.root === null) || (device.location_id === state.root.unique_id));
+  if(!isHub(device)) {
+
+    return undefined;
+  }
+
+  const [ sole, another ] = leadingDoorScopes(device, state.doors);
+
+  return (another === undefined) ? sole : undefined;
 }
 
 /**
@@ -356,9 +376,9 @@ export function tamperState(device: AccessStateDevice): boolean | undefined {
  *
  * Which terminals a device carries is what the captures establish rather than what a model name implies, so this answers per record. A UA Hub carries all four -
  * its door position sensor, its remote release, its request to enter, and its request to exit. A UA Hub Door Mini and a UA Ultra carry the position sensor and the
- * request to exit of their one door port. A port of an Enterprise Access Hub carries its own two, and the whole hub carries none that can be named without
- * ambiguity: eight ports speak the same terminals, so the hub itself answers with no evidence and its per-port access points answer instead. A reader carries
- * none, and answers nothing for every terminal.
+ * request to exit of their one door port. A door of a hub driving several carries the terminals its own port binding selects, and the whole hub carries none that
+ * can be named without ambiguity: its doors each speak a position sensor, so the hub itself answers with no evidence and its per-door access points answer instead.
+ * A reader carries none, and answers nothing for every terminal.
  *
  * The absent answer covers the situations a caller wants to tell apart from a terminal with nothing wired to it, and they are deliberately not collapsed together.
  * The record may carry none of the terminal's keys; it may carry no configuration rows at all, which is every record a token-only census produced until a device
@@ -379,7 +399,7 @@ export function tamperState(device: AccessStateDevice): boolean | undefined {
  * `on` and `off` are the controller's own vocabulary for what a terminal reads, and the physical sense of a reading is the consumer's to apply: whether a closed
  * contact reads `on` depends on how an installer wired and mounted it, exactly as the door position polarity does.
  *
- * @param device - Any device configuration record (only its configuration rows, its extensions, and its port identity are read).
+ * @param device - Any device configuration record (only its configuration rows and its extensions are read).
  * @param input  - Which terminal to read, from {@link ACCESS_TERMINAL_INPUTS}.
  *
  * @returns What the hardware established, with every member whose evidence is absent left out entirely.
@@ -395,20 +415,20 @@ export function terminalInput(device: AccessStateDevice, input: AccessTerminalIn
  * The doors a hub's ports are bound to: one binding per port that names a door, in the order the controller delivered them.
  *
  * A hub records which door each of its ports serves as an extension of its own record, and the protocol tier's `readPortBindings` is where which extensions are port
- * bindings and what one of them says both live. This is that read over the stored record, so a consumer asking which doors a hub drives, the hub handle's own door
- * resolution, and the access-point expansion all answer from one rule rather than parsing the list separately in each place.
+ * bindings and what one of them says both live. This is that read over the stored record, so a consumer asking which ports a hub binds reads the rule the hub
+ * handle's own door and the access-point expansion read too, rather than parsing the list separately. A per-door record of the expansion carries the one port
+ * extension that binds its door, so it answers that one binding.
  *
- * There are three quite different ways to get an empty list back, and all three are honest. A synthesized per-port access point carries no extensions - the
- * expansion strips them on the way through - so it answers empty, which is what it should: it already is one port, and its door is that record's own location. A
- * record a token-only census produced carries no extensions either, so it answers empty until a device update of the original dialect delivers them. And
- * single-door hardware that binds its port through no extension answers empty because there is nothing to answer with, its door likewise being its own location.
+ * There are two quite different ways to get an empty list back, and both are honest. A record a token-only census produced carries no extensions, so it answers
+ * empty until a device update of the original dialect delivers them. And single-door hardware that binds its port through no extension, a UA Hub, answers empty
+ * because there is nothing to answer with, its door being its own location.
  *
  * It is re-evaluated on every call rather than memoized, joining {@link tamperState}, {@link terminalInput} and {@link deviceAccessMethodStates} in the
  * per-record group the memo discipline does not cover: the answer is derived from one record a caller already holds rather than being a collection an observer
  * dedups against.
  *
  * What a binding means is the consumer's to decide. Which of a multi-door hub's doors is the one it cares about is policy this library holds no opinion about, and
- * commanding a particular door of such hardware stays the door commands' `doorId` target rather than anything the order of this list implies.
+ * commanding a particular door of such hardware is that door's own access point rather than anything the order of this list implies.
  *
  * @param device - Any device configuration record (only its extensions are read).
  *
@@ -489,82 +509,85 @@ const hubs = memoize<AccessState, readonly AccessStateDevice[]>((state) => [stat
 const doorDevices = memoize<AccessState, ReadonlyMap<string, readonly AccessStateDevice[]>>((state) => [ state.devices, state.doors ],
   (state) => groupDevices({ devices: state.devices.values(), keyOf: (device) => device.location_id, keys: state.doors.keys() }));
 
-/* The Enterprise Access Hub expansion, memoized on the devices map and the topology root, because a hub's extensions arrive on a device record and the building
- * identity the scan matches against lives on the root.
+/* The multi-door expansion, memoized on the devices map alone, because which doors a record drives through its bindings is a fact of the record itself.
  *
- * One physical Enterprise Access Hub serves several doors through its extensions, one per port, so a consumer looking for "the hardware serving this door" would
- * find nothing at seven of the eight doors an eight-port hub drives. The expansion answers that by presenting each port as a device in its own right: the port's
- * extension supplies the identity, the target door supplies the location and the display name, and the hub supplies everything else about the hardware.
+ * One physical hub driving several doors - an Enterprise Access Hub's eight, a UA Retrofit Hub's two, a UA Gate hub's gate and its pedestrian door - serves them
+ * through its port bindings, so a consumer looking for "the hardware serving this door" would find nothing at every door but the one the hub's own record could
+ * stand for. The expansion answers that by presenting each door as a device in its own right: the port extension binding the door supplies the identity, the door
+ * supplies the location and the display name, and the hub supplies everything else about the hardware.
  *
  * Both spreads and both destructures carry weight. The hub's fields go down first and the extension's over them, so the synthesized record's `unique_id` is the
- * port's own rather than the hub's - eight ports yield eight distinct identities rather than eight copies of one. The hub's `extensions` array and the extension's
- * `target_name` and `target_value` are named in the destructures precisely to keep them off the result, so a synthesized access point carries neither the roster of
- * its siblings nor the raw targeting fields the mapping already consumed. And `name` takes the hub's alias while `alias` takes the door's name, which is the swap
- * that makes each port read as "this door, served by that hub".
+ * port's own rather than the hub's - eight doors yield eight distinct identities rather than eight copies of one - while the port's own `device_id` names the hub's
+ * hardware. The hub's `extensions` array and the extension's `target_name` and `target_value` are named in the destructures precisely to keep them off the result's
+ * top level, and the record carries the one extension binding its door as its whole extension list, so its own bindings, its terminal families and its duty all
+ * read that door's port and none of its siblings'. And `name` takes the hub's alias while `alias` takes the door's name, which is the swap that makes each door
+ * read as "this door, served by that hub".
  *
- * Every port binding of a qualifying hub expands, selected through the same rule the door-identity getter and the published bindings read use, so which extensions are
- * port bindings is stated once rather than restated at each call site. A port extension naming no door still expands, with the fallbacks below, because the port is
- * there whether or not a door is bound to it, and an extension of any other kind is not a port and expands into nothing.
- *
- * The scan is scoped to hubs the building hosts directly, matching the root's own identity, which is where every observed Enterprise Access Hub lives. The source
- * records are never touched: this is a read that builds new objects, so the devices map still holds exactly what the controller sent.
+ * Which records expand, and into which doors, is the protocol tier's one door rule: a hub-capable record expands when it drives several doors, one record per door,
+ * so a record is expanded exactly where the hub views withhold it, and a port binding no door or binding a door an earlier port already binds expands into
+ * nothing. The source records are never touched: this is a read that builds new objects, so the devices map still holds exactly what the controller sent.
  *
  * The synthesized objects are cached per hub RECORD, one level below the memo. The result array is rebuilt whenever the devices map changes, exactly as every other
- * collection view here behaves, but each hub's ports are rebuilt only when that hub's own record changed - so an unrelated device advancing leaves every port object
- * reference-identical. That is what a consumer holding a per-port handle depends on: the handle reads its port through a by-identity lookup over this expansion, so
+ * collection view here behaves, but each hub's doors are rebuilt only when that hub's own record changed - so an unrelated device advancing leaves every door object
+ * reference-identical. That is what a consumer holding a per-door handle depends on: the handle reads its door through a by-identity lookup over this expansion, so
  * a fresh object per unrelated dispatch would wake its observer on every packet the controller sends. Reusing the whole array across two different memo keys would
  * be the stronger property and is deliberately not attempted: it would need a remembered slot outside the per-key chain, which two stores in one process would
  * fight over - the cross-store contamination the chain exists to prevent. Keying on the record reference means a hub's chunk is collected with the record itself,
- * so there is no eviction policy here either.
+ * so there is no eviction policy here either. A state no record of which drives several doors answers one shared frozen empty list, so an observer of this view on
+ * such a controller - or before any census - is never woken by a dispatch that changed nothing here.
  */
-const portChunks = new WeakMap<AccessStateDevice, readonly AccessStateDevice[]>();
+const doorChunks = new WeakMap<AccessStateDevice, readonly AccessPointEntry[]>();
 
-const accessPoints = memoize<RootedAccessState, readonly AccessStateDevice[]>((state) => [ state.devices, state.root ], (state) => {
+// The expansion's answer for a state no record of which drives several doors, one frozen reference for every such state.
+const NO_ACCESS_POINTS: AccessPointExpansion = Object.freeze({ entries: Object.freeze([]), records: Object.freeze([]) });
 
-  const expanded: AccessStateDevice[] = [];
+const accessPoints = memoize<AccessState, AccessPointExpansion>((state) => [state.devices], (state) => {
+
+  const entries: AccessPointEntry[] = [];
 
   for(const device of state.devices.values()) {
 
-    if(!isEnterpriseHubRecord(device, state)) {
+    // A record falls back on its own location only when it binds no port, so a record driving several doors drives its bound doors alone, and counting those to
+    // the second answers the door rule from the record itself, which is what lets the expansion read the devices map alone.
+    if(!isHub(device) || ([...boundDoorScopesOf(device).take(2)].length < 2)) {
 
       continue;
     }
 
-    let chunk = portChunks.get(device);
+    let chunk = doorChunks.get(device);
 
     if(chunk === undefined) {
 
-      chunk = expandPorts(device);
-      portChunks.set(device, chunk);
+      chunk = expandDoors(device);
+      doorChunks.set(device, chunk);
     }
 
-    expanded.push(...chunk);
+    entries.push(...chunk);
   }
 
-  return expanded;
+  return (entries.length === 0) ? NO_ACCESS_POINTS : { entries, records: entries.map((entry) => entry.record) };
 });
 
-// Synthesize one access point per port binding of a qualifying hub. Both spreads and both destructures carry the weight described above; this is the per-hub half
-// of the expansion, split out so its result can be cached against the record it was built from.
-function expandPorts(device: AccessStateDevice): readonly AccessStateDevice[] {
+// Synthesize one access point per door a multi-door hub drives, each beside the hub its port's binding names. The spreads and the destructures carry the weight
+// described above; this is the per-hub half of the expansion, split out so its result can be cached against the record it was built from.
+function expandDoors(device: AccessStateDevice): readonly AccessPointEntry[] {
 
-  const { extensions: _extensions, alias, display_model: displayModel, location_id: locationId, ...hub } = device;
-  const ports: AccessStateDevice[] = [];
+  const { extensions: _extensions, alias, display_model: displayModel, location_id: _locationId, ...hub } = device;
+  const entries: AccessPointEntry[] = [];
 
-  for(const extension of portExtensionsOf(device)) {
+  for(const { extension, scope } of boundDoorScopesOf(device)) {
 
-    const { target_name: targetName, target_value: targetValue, ...port } = extension;
+    const { target_name: targetName, target_value: _targetValue, ...port } = extension;
 
-    /* The extension fields carry fallbacks because target_name and target_value can be absent on the wire. The model label is different: the record type states only
-     * that a census may or may not have established it, so the port carries it exactly when the hub does rather than composing a label around a value that was
-     * never read.
+    /* The door's name carries a fallback because target_name can be absent on the wire. The model label is different: the record type states only that a census may
+     * or may not have established it, so the door carries it exactly when the hub does rather than composing a label around a value that was never read.
      */
-    ports.push({ ...hub, ...port, "alias": targetName ?? "Unknown",
+    entries.push({ hubId: scope.hubId, record: { ...hub, ...port, "alias": targetName ?? "Unknown",
       ...((displayModel !== undefined) && { "display_model": displayModel + ((port.source_id !== undefined) ? " " + titleCase(port.source_id) : "") }),
-      "location_id": targetValue ?? locationId, "name": alias });
+      "extensions": [extension], "location_id": scope.doorId, "name": alias } });
   }
 
-  return ports;
+  return entries;
 }
 
 /**
@@ -602,7 +625,7 @@ export function selectHubs(state: AccessState): readonly AccessStateDevice[] {
  * being absent - a consumer iterating doors never has to distinguish "no hardware" from "unknown door".
  *
  * Hardware the building hosts directly, rather than through one of its doors, belongs to no door and appears in no entry here. It is still reachable through the
- * device views, and an Enterprise Access Hub hosted that way reaches its doors through {@link selectAccessPoints}.
+ * device views, and a multi-door hub hosted that way reaches its doors through {@link selectAccessPoints}.
  *
  * A client with no topology holds the doors its own census named, so this view answers there too - every door the official listing carried, keyed the same way.
  *
@@ -618,14 +641,17 @@ export function selectDoorDevices(state: AccessState): ReadonlyMap<string, reado
 }
 
 /**
- * The logical access points: one entry per door-serving port of each Enterprise Access Hub the building hosts, presented as a device in its own right so that a
- * consumer sees one piece of hardware per door rather than one hub standing in for eight of them.
+ * The logical access points: one entry per door of each hub that drives several, presented as a device in its own right so that a consumer sees one piece of
+ * hardware per door rather than one hub standing in for all of them.
  *
- * Each synthesized record takes its identity from the port's extension, its `location_id` from the door that port targets, its `alias` from that door's name, and
- * its `name` from the hub's alias, with every remaining hardware field coming from the hub itself. The controller's own records are left untouched: this is a
- * derived view, not a rewrite of state.
+ * Which hubs expand is the door rule {@link hubDoorScopes} states, read without a model name: a hub-capable record whose port bindings name several doors - an
+ * Enterprise Access Hub, a UA Retrofit Hub, a UA Gate hub - expands into one record per door, and is exactly the record the hub views withhold. Each synthesized
+ * record takes its identity from the port extension binding its door, its `location_id` from that door, its `alias` from the name the controller wrote beside the
+ * binding, and its `name` from the hub's alias, and it carries that one extension as its whole extension list, with every remaining hardware field coming from the
+ * hub itself - the extension's `device_id` among them, which names the hub's own hardware. The controller's own records are left untouched: this is a derived
+ * view, not a rewrite of state.
  *
- * The result is empty before a topology document has been applied, and empty on a controller with no Enterprise Access Hub.
+ * The result is empty on a controller with no multi-door hub, and on a client a token-only census seeded, whose records carry no port extensions.
  *
  * @param state - The current state.
  *
@@ -635,12 +661,25 @@ export function selectDoorDevices(state: AccessState): ReadonlyMap<string, reado
  */
 export function selectAccessPoints(state: AccessState): readonly AccessStateDevice[] {
 
-  if(!isRooted(state)) {
+  return accessPoints(state).records;
+}
 
-    return NO_ACCESS_POINTS;
-  }
+/**
+ * The logical access points, each beside the hub its port binding names: the doors {@link selectAccessPoints} answers, in its order and by the same references,
+ * read from the same memoized expansion, so this answer is reference-stable on the same terms.
+ *
+ * It is how the registry mints a door's handle with the hardware address the expansion recorded rather than re-deriving it from the door record, and it stays off
+ * the public surface because a consumer reads that address off the handle.
+ *
+ * @param state - The current state.
+ *
+ * @returns Each synthesized access-point device beside its hub's address.
+ *
+ * @category State
+ */
+export function selectAccessPointEntries(state: AccessState): readonly AccessPointEntry[] {
 
-  return accessPoints(state);
+  return accessPoints(state).entries;
 }
 
 /**

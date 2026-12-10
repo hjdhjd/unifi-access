@@ -17,6 +17,11 @@ the reducer's other inputs - the realtime notification stream and the refresh fa
 its own change the way every other subscriber does. The consequence is that a projection reflects a command's effect once the stream (or the next refresh)
 delivers it, not synchronously after the `await`, so a consumer observes rather than reads back.
 
+Every device-addressed write goes to the hardware's own address, which the registry supplies at construction: the device's own identity, except on a handle for
+one door of a hub driving several, whose identity is its port's and whose address is the hub's. Such a handle's configuration, access-method, restart and
+doorbell writes therefore act on the whole hub, which is the hardware they configure, and every routing decision for it reads the hub's firmware and the hub's
+official settings.
+
 ## Extends
 
 - `Projection`\<[`AccessStateDevice`](../type-aliases/AccessStateDevice.md)\>
@@ -210,8 +215,9 @@ answerDoorbell(ring, opts?): Promise<void>;
 Answer a doorbell ring, accepting the call. Write-through: the controller ends the ring, and the realtime stream reports it.
 
 The ring is the reply's argument, so the caller never chooses how the reply is carried: it goes to the device that rang, on the resource that ring's source
-takes - a reader's call on one, a doorbell wired to a hub on another - told apart by the name the ring arrived under. Call it on the handle of the device the
-ring's `id` names; a ring naming a device the registry does not hold has no handle to answer it through.
+takes - a reader's call on one, a doorbell wired to a hub on another - told apart by the name the ring arrived under. Call it on a handle whose hardware is the
+device the ring's `id` names - that device's own handle, or the handle of any door of a hub driving several, whose hardware is the hub; a ring naming a device
+the registry does not hold has no handle to answer it through.
 
 A reply to a reader's call names the account the credential session belongs to, so the controller attributes it to that account, and goes without one while
 none is held. A reply to a wired doorbell takes the shape the controller's own web interface sends, naming the ring's door and no account, and no capture or
@@ -235,7 +241,7 @@ wired hardware confirms it.
 
 #### Throws
 
-If this handle is not the device that rang, or a wired doorbell's ring names no door - raised before anything is sent.
+If this handle's hardware is not the device that rang, or a wired doorbell's ring names no door - raised before anything is sent.
 
 #### Throws
 
@@ -275,7 +281,7 @@ connect-time privilege check that could not read the account, until the next che
 
 #### Throws
 
-If this handle is not the device that rang, or a wired doorbell's ring names no door - raised before anything is sent.
+If this handle's hardware is not the device that rang, or a wired doorbell's ring names no door - raised before anything is sent.
 
 #### Throws
 

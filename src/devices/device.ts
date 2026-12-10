@@ -7,8 +7,8 @@ import type { AccessDeviceConfig, AccessDeviceConfigPayload, Nullable } from "..
 import type { AccessResponse, HttpMethod } from "../transport/http.ts";
 import type { AccessState, AccessStateDevice } from "../protocol/reducer.ts";
 import { accessMethodsEndpoint, deviceRestartEndpoint, deviceSettingsEndpoint, doorbellReplyEndpoint } from "./endpoints.ts";
-import { deviceAccessMethodStates, deviceDisplayName, isCamera, isHub, isTamperCapable as readTamperCapability, tamperState as readTamperState,
-  selectAccessPoints } from "../state/selectors.ts";
+import { deviceAccessMethodStates, deviceDisplayName, isCamera, isHub, isTamperCapable as readTamperCapability, tamperState as readTamperState }
+  from "../state/selectors.ts";
 import type { AccessDeviceContext } from "./context.ts";
 import type { AccessMethod } from "../protocol/vocabulary.ts";
 import type { AccessTypedEvent } from "../protocol/events.ts";
@@ -131,6 +131,11 @@ export abstract class Projection<TConfig> {
  * its own change the way every other subscriber does. The consequence is that a projection reflects a command's effect once the stream (or the next refresh)
  * delivers it, not synchronously after the `await`, so a consumer observes rather than reads back.
  *
+ * Every device-addressed write goes to the hardware's own address, which the registry supplies at construction: the device's own identity, except on a handle for
+ * one door of a hub driving several, whose identity is its port's and whose address is the hub's. Such a handle's configuration, access-method, restart and
+ * doorbell writes therefore act on the whole hub, which is the hardware they configure, and every routing decision for it reads the hub's firmware and the hub's
+ * official settings.
+ *
  * @category Devices
  */
 export class AccessDevice extends Projection<AccessStateDevice> {
@@ -138,9 +143,13 @@ export class AccessDevice extends Projection<AccessStateDevice> {
   /** The device's stable identity, the `unique_id` the controller assigned it. */
   readonly id: string;
 
-  constructor(ctx: AccessDeviceContext, id: string, select: (state: AccessState) => AccessStateDevice | undefined) {
+  // The hardware's own address, which every device-addressed write and every routing decision reads: the identity itself except on a door of a multi-door hub.
+  protected readonly address: string;
+
+  constructor(ctx: AccessDeviceContext, id: string, select: (state: AccessState) => AccessStateDevice | undefined, address: string = id) {
 
     super(ctx, select);
+    this.address = address;
     this.id = id;
   }
 
@@ -225,12 +234,12 @@ export class AccessDevice extends Projection<AccessStateDevice> {
 
     const config = this.config;
 
-    /* A door-serving port of an Enterprise Access Hub is that hub's own hardware wearing a port's identity, so nothing carries it. The record cannot answer this
-     * about itself - synthesis gives a port a distinct identifier of its own while it inherits the hub's self-referential uplink field, so reading that field
-     * raw calls the hub's hardware something attached to itself. Asking the expansion whether it produced this record is what tells the two apart, and it is the
-     * only place the answer exists.
+    /* A door of a hub driving several is that hub's own hardware wearing a port's identity, so nothing carries it. The record cannot answer this about itself -
+     * synthesis gives a door a distinct identifier of its own while it inherits the hub's self-referential uplink field, so reading that field raw calls the hub's
+     * hardware something attached to itself. The handle's hardware address tells the two apart: the registry gives such a door its hub's address, and every
+     * other handle its own identity.
      */
-    if(selectAccessPoints(this.ctx.store.snapshot()).some((point) => point.unique_id === this.id)) {
+    if(this.address !== this.id) {
 
       return null;
     }
@@ -278,10 +287,10 @@ export class AccessDevice extends Projection<AccessStateDevice> {
 
     await this.ctx.routing.routedDirect({
 
-      deviceId: this.id,
+      deviceId: this.address,
       direct: async (): Promise<void> => {
 
-        const response = await this.dispatch(deviceSettingsEndpoint(this.ctx.host, this.id, kind),
+        const response = await this.dispatch(deviceSettingsEndpoint(this.ctx.host, this.address, kind),
           { body: payload, method: "PUT", ...((opts.signal !== undefined) && { signal: opts.signal }) });
 
         echo.record = response.json<AccessDeviceConfig>();
@@ -336,10 +345,10 @@ export class AccessDevice extends Projection<AccessStateDevice> {
 
     await this.ctx.routing.routedAccessMethod({
 
-      deviceId: this.id,
+      deviceId: this.address,
       direct: async (): Promise<void> => {
 
-        await this.dispatch(accessMethodsEndpoint(this.ctx.host, this.id, camera ? "camera" : "settings"),
+        await this.dispatch(accessMethodsEndpoint(this.ctx.host, this.address, camera ? "camera" : "settings"),
           { body: rows, method: "PUT", ...((opts.signal !== undefined) && { signal: opts.signal }) });
       },
       enabled,
@@ -365,10 +374,10 @@ export class AccessDevice extends Projection<AccessStateDevice> {
 
     await this.ctx.routing.routedDirect({
 
-      deviceId: this.id,
+      deviceId: this.address,
       direct: async (): Promise<void> => {
 
-        const response = await this.dispatch(deviceRestartEndpoint(this.ctx.host, this.id),
+        const response = await this.dispatch(deviceRestartEndpoint(this.ctx.host, this.address),
           { method: "PUT", ...((opts.signal !== undefined) && { signal: opts.signal }) });
 
         this.requireDomainSuccess(response, DEVICE_RESTART_REFUSED);
@@ -382,8 +391,9 @@ export class AccessDevice extends Projection<AccessStateDevice> {
    * Answer a doorbell ring, accepting the call. Write-through: the controller ends the ring, and the realtime stream reports it.
    *
    * The ring is the reply's argument, so the caller never chooses how the reply is carried: it goes to the device that rang, on the resource that ring's source
-   * takes - a reader's call on one, a doorbell wired to a hub on another - told apart by the name the ring arrived under. Call it on the handle of the device the
-   * ring's `id` names; a ring naming a device the registry does not hold has no handle to answer it through.
+   * takes - a reader's call on one, a doorbell wired to a hub on another - told apart by the name the ring arrived under. Call it on a handle whose hardware is the
+   * device the ring's `id` names - that device's own handle, or the handle of any door of a hub driving several, whose hardware is the hub; a ring naming a device
+   * the registry does not hold has no handle to answer it through.
    *
    * A reply to a reader's call names the account the credential session belongs to, so the controller attributes it to that account, and goes without one while
    * none is held. A reply to a wired doorbell takes the shape the controller's own web interface sends, naming the ring's door and no account, and no capture or
@@ -392,7 +402,7 @@ export class AccessDevice extends Projection<AccessStateDevice> {
    * @param ring - The `doorbellRing` event to answer.
    * @param opts - Optional abort signal.
    *
-   * @throws {TypeError} If this handle is not the device that rang, or a wired doorbell's ring names no door - raised before anything is sent.
+   * @throws {TypeError} If this handle's hardware is not the device that rang, or a wired doorbell's ring names no door - raised before anything is sent.
    * @throws {@link AccessCapabilityError} when this client has no path that can carry the reply - one held to the official API, which cannot express it, or one
    *   holding only a token, whose credentials the Access application's own endpoints require. {@link AccessApiError} when the controller accepts the request but
    *   refuses the reply, the classified `FatalError` on a non-2xx, or a transport-level `AccessError` on failure.
@@ -412,7 +422,7 @@ export class AccessDevice extends Projection<AccessStateDevice> {
    * @param ring - The `doorbellRing` event to decline.
    * @param opts - Optional abort signal.
    *
-   * @throws {TypeError} If this handle is not the device that rang, or a wired doorbell's ring names no door - raised before anything is sent.
+   * @throws {TypeError} If this handle's hardware is not the device that rang, or a wired doorbell's ring names no door - raised before anything is sent.
    * @throws {@link AccessCapabilityError} when this client has no path that can carry the reply - one held to the official API, which cannot express it, or one
    *   holding only a token, whose credentials the Access application's own endpoints require. {@link AccessApiError} when the controller accepts the request but
    *   refuses the reply, as it does a reader's decline sent with no account, the classified `FatalError` on a non-2xx, or a transport-level `AccessError` on failure.
@@ -489,14 +499,15 @@ export class AccessDevice extends Projection<AccessStateDevice> {
   }
 
   /* The one reply both doorbell verbs send, the verb supplied as the wire's `response`. The ring's own device is the address, in the path and the body alike, so a
-   * handle that is not that device refuses rather than sending a reply the controller would read as coming from elsewhere. Which resource and which body follow
-   * from the name the ring arrived under, read through the classifier's own predicate so the wired name is spelled once.
+   * handle whose hardware is not that device refuses rather than sending a reply the controller would read as coming from elsewhere, and the hardware is what is
+   * compared, so a door of the hub that rang answers its ring. Which resource and which body follow from the name the ring arrived under, read through the
+   * classifier's own predicate so the wired name is spelled once.
    */
   async #replyToDoorbell(ring: Extract<AccessTypedEvent, { kind: "doorbellRing" }>, response: "accept" | "denied", opts: { signal?: AbortSignal }): Promise<void> {
 
     const ringing = ring.payload.device_id;
 
-    if(ringing !== this.id) {
+    if(ringing !== this.address) {
 
       throw new TypeError("A doorbell ring is answered through the handle of the device that rang, and device " + ringing + " is not this one.");
     }
@@ -505,7 +516,7 @@ export class AccessDevice extends Projection<AccessStateDevice> {
 
     await this.ctx.routing.routedDirect({
 
-      deviceId: this.id,
+      deviceId: this.address,
       direct: async (): Promise<void> => {
 
         const answer = await this.dispatch(doorbellReplyEndpoint(this.ctx.host, ringing, reply.kind),

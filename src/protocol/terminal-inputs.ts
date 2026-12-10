@@ -62,17 +62,14 @@ export type AccessTerminalInputFacts = { state?: boolean; wired: true } | { wire
  *
  * Declared structurally rather than as the stored device record, so this module depends on exactly the members it consults and takes no type edge to the reducer.
  * Each member serves one read. `configs` carries every flag, the row array being where the controller keeps a wiring pair and the reading it qualifies alike;
- * `extensions` carries the port bindings that choose which families a record speaks, and the port's duty selector; and `source_id` names the port a synthesized
- * per-port record stands for. The wire record declares `source_id` at its top level because the access-point expansion spreads a port's extension onto the record
- * it synthesizes, so the stored record carries it as declared surface rather than through an index signature. Both the wire's device record and the reducer's
- * stored form satisfy this.
+ * and `extensions` carries the port bindings that choose which families a record speaks, and the port's duty selector. Both the wire's device record and the
+ * reducer's stored form satisfy this.
  *
  * @category Protocol
  */
 export interface AccessTerminalSource extends AccessPortBindingSource {
 
   readonly configs?: readonly AccessDeviceEntryConfig[];
-  readonly source_id?: string;
 }
 
 /**
@@ -163,10 +160,10 @@ type TerminalDuty = "dps" | "rex";
 const DUTY_OF: Readonly<Partial<Record<AccessTerminalInput, TerminalDuty>>> = { dps: "dps", rex: "rex" };
 const TERMINAL_DUTIES: ReadonlySet<string> = new Set(Object.values(DUTY_OF));
 
-/* What a record's port extension says its assignable input is assigned to, or undefined where nothing says. A synthesized per-port record carries no extensions at
- * all and answers undefined here, which is honest: no captured Enterprise Access Hub port carries a duty selector, their extensions carrying a `button_mode` entry
- * instead, a different key whose meaning nothing has established. A record carrying several port extensions is a whole multi-port hub, which the ambiguity rule
- * answers before any duty is read, so this reads the first port extension without scoping it to a port.
+/* What a record's port extension says its assignable input is assigned to, or undefined where nothing says. A door of a multi-door hub carries the one port
+ * extension binding it, so this reads that door's own port; no captured Enterprise Access Hub port carries a duty selector, their extensions carrying a
+ * `button_mode` entry instead, a different key whose meaning nothing has established, so such a door answers undefined here, which is honest. A record carrying
+ * several port extensions is a whole multi-door hub, which the ambiguity rule answers before any duty is read, so this reads the first port extension.
  */
 function dutyOf(device: AccessTerminalSource): string | undefined {
 
@@ -178,23 +175,13 @@ function dutyOf(device: AccessTerminalSource): string | undefined {
   return undefined;
 }
 
-// How a synthesized per-port record names the port it stands for, and how a numbered row key spells its own port. The record's identity is the authority where it
-// carries one, and the rows are what a whole hub's port vocabulary is read from otherwise.
+// How a port binding names its port, and how a numbered row key spells its own port.
 const PORT_SOURCE = /^port(\d+)$/;
 const PORT_ROW = /^input_d(\d+)_(?:dps|button)$/;
 const PORT_RELAY_ROW = /^output_d(\d+)_lock_relay$/;
 
-// The port a record stands for, where its identity names one. This is the access-point expansion's own `source_id`, which is what makes a synthesized port read its
-// own terminals and no sibling's.
-function portOf(device: AccessTerminalSource): number | undefined {
-
-  const port = PORT_SOURCE.exec(device.source_id ?? "")?.[1];
-
-  return (port === undefined) ? undefined : Number(port);
-}
-
-// Every port index a record's rows spell, in ascending order. This is the port vocabulary a whole record speaks, which is one port for single-door hardware and
-// eight for a captured Enterprise Access Hub.
+// Every port index a record's rows spell, in ascending order. This is the port vocabulary of a record whose ports are bound to no door, the one record that reads
+// its numbered families from its rows rather than from its bindings.
 function portsOf(device: AccessTerminalSource): readonly number[] {
 
   const ports = new Set<number>();
@@ -241,8 +228,8 @@ function bindingFamilies(binding: AccessPortBinding): readonly AccessTerminalFam
 
 /* The families a record is judged against. A record whose ports are bound to doors speaks the families its bindings select and nothing else, which is what keeps a
  * UA Gate's gate sensor off its pedestrian door: a record narrowed to one door carries that door's binding alone, while a whole multi-door hub speaks every port's
- * families and meets the ambiguity rule below. A record binding no port speaks the fixed families, plus the numbered families of exactly the port it identifies
- * itself as, or of every port its rows spell where it identifies none. A family two keys of one binding select is counted once.
+ * families and meets the ambiguity rule below. A record binding no port speaks the fixed families, plus the numbered families of every port its rows spell. A
+ * family two keys of one binding select is counted once.
  */
 function familySetOf(device: AccessTerminalSource): readonly AccessTerminalFamily[] {
 
@@ -250,10 +237,7 @@ function familySetOf(device: AccessTerminalSource): readonly AccessTerminalFamil
 
   if(bindings.length === 0) {
 
-    const identified = portOf(device);
-    const ports = (identified === undefined) ? portsOf(device) : [identified];
-
-    return [ ...FIXED_FAMILIES, ...ports.flatMap((port) => portFamilies(port)) ];
+    return [ ...FIXED_FAMILIES, ...portsOf(device).flatMap((port) => portFamilies(port)) ];
   }
 
   const selected = new Map<string, AccessTerminalFamily>();
@@ -321,7 +305,7 @@ export function readTerminalKey(device: AccessTerminalSource, key: string, fallb
  *
  * A family counts as carried when the record holds either of the keys that identify it, so a hub reporting a lock relay and no position input is still recognized
  * as the family it belongs to. Which families a record is judged against follows from its port bindings where it carries any - each binding's own sensor and relay
- * keys, or its port's numbered families where it names neither - and from the port it identifies itself as, or the ports its rows spell, where it binds none.
+ * keys, or its port's numbered families where it names neither - and from the fixed families and the ports its rows spell where it binds none.
  *
  * @param device - The record to read.
  *

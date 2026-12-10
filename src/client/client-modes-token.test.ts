@@ -5,7 +5,7 @@
  */
 import { DEVICES_PATH, DOORS_PATH, HOST, connectCapturing, connectCapturingWithDispatch, countDoorReads, devicesBody, doorsBody, identityEnterpriseBody,
   interceptOfficialPass, mockController, officialDoor } from "./client-modes.helpers.ts";
-import { DOOR_HUB, DOOR_MINI, DOOR_ULTRA, EAH_ID, MINI_ID, READER_ID, UAH_ID, ULTRA_ID } from "../protocol/capture.helpers.ts";
+import { DOOR_HUB, DOOR_MINI, DOOR_ULTRA, EAH_ID, EAH_ROOT, MINI_ID, READER_ID, UAH_ID, ULTRA_ID } from "../protocol/capture.helpers.ts";
 import { TestClock, capturingLog, logCount, present, settle, settleUntil } from "homebridge-plugin-utils/testing";
 import { accessOfficialDevicesFixture, accessOfficialDoorsFixture } from "../official/devices.fixtures.ts";
 import { describe, test } from "node:test";
@@ -142,22 +142,22 @@ describe("a token-only client", () => {
     assert.equal(client.state.snapshot().devices.size, 5);
   });
 
-  test("withholds an Enterprise Access Hub from the hub views while keeping it reachable as a device", async () => {
+  test("gives a hub the listing places at the building no door handle while keeping it reachable as a device", async () => {
 
-    /* The record no capture places in an official listing, carried as any other. Without a topology there is no building identity to match its placement against
-     * and no port extensions to expand, so a whole-hub handle would resolve its door to the hub's own location and command the wrong resource.
+    /* A record no capture places in an official listing, carried as any other: a hub standing at the building, as a multi-door hub's topology record does. The
+     * listing carries no port bindings, so the hub binds no door and stands at none, and a door handle over it would command the building rather than a door.
      */
     const { agent, official } = mockController();
-    const enterprise = { ...accessOfficialDevicesFixture[0]?.[0], "capabilities": ["is_hub"], "id": EAH_ID, "type": "UAH-Ent" };
+    const enterprise = { ...accessOfficialDevicesFixture[0]?.[0], "capabilities": ["is_hub"], "id": EAH_ID, "location_id": EAH_ROOT };
 
     interceptOfficialPass(official, { devices: devicesBody([[enterprise]]) });
 
     await using client = (await connectCapturing(agent, { token: "t0ken" })).client;
 
-    assert.equal(client.hub(EAH_ID), undefined, "an unplaced Enterprise hub is not a whole-hub handle");
+    assert.equal(client.hub(EAH_ID), undefined, "a hub driving no door is not a hub handle");
     assert.deepEqual(client.hubs, [], "and it is absent from the hub roster for the same reason");
     assert.ok(client.device(EAH_ID), "while the record itself stays reachable for configuration");
-    assert.deepEqual(client.accessPoints, [], "the per-port expansion is topology-derived, so it has nothing to answer with");
+    assert.deepEqual(client.accessPoints, [], "and the expansion has no port binding to expand");
   });
 
   test("merges a socket device frame onto a seeded record, and drops a frame naming an identity it never seeded", async () => {
