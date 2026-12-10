@@ -35,6 +35,7 @@ const EVENT_DEVICE_DELETE_V2 = "access.data.v2.device.delete";
 const EVENT_LOCATION_UPDATE = "access.data.location.update";
 const EVENT_LOCATION_UPDATE_V2 = "access.data.v2.location.update";
 const EVENT_DOORBELL_RING = "access.remote_view";
+const EVENT_DOORBELL_RING_WIRED = "access.hw.door_bell";
 const EVENT_DOORBELL_CANCEL = "access.remote_view.change";
 const EVENT_REMOTE_UNLOCK = "access.data.device.remote_unlock";
 const EVENT_DOOR_UNLOCK = "access.door.unlock";
@@ -205,7 +206,9 @@ type NotifiedLocationPayload = Pick<DeepWirePartial<AccessLocationConfig>, Notif
  * **Activity signals** describe something that happened rather than a change of condition, and the reducer returns state untouched for them:
  *
  * - `doorbellRing` - a doorbell was pressed. Attributed to the reader that rang, taken from the payload rather than the envelope, because the envelope identifier on
- *   this notification is a per-notification value rather than a device.
+ *   this notification is a per-notification value rather than a device. A reader's call and a doorbell wired to a hub both produce it, `eventName` saying which.
+ *   The wired source is uncaptured: its name and payload are read from the controller's own web interface, which handles it as a ring, and no capture or wired
+ *   hardware confirms either.
  * - `doorbellCancel` - a ring was cancelled or otherwise ended.
  * - `tamperAlert` - hardware raised a tamper alert. Attributed to the device its payload names, for the same reason a ring is.
  * - `unlock` - a door was unlocked.
@@ -395,9 +398,12 @@ export function classifyPacket(packet: AccessEventPacket): Nullable<AccessWireEv
     }
 
     case EVENT_DOORBELL_RING:
+    case EVENT_DOORBELL_RING_WIRED:
 
-      // The ring is attributed to the reader named in the payload. The envelope identifier on this notification is a per-notification value, so it would not route
-      // the signal to a device.
+      /* The ring is attributed to the reader named in the payload. The envelope identifier on this notification is a per-notification value, so it would not route
+       * the signal to a device. A wired bell's ring carries the same payload under a name of its own, so both are admitted by one rule as one kind, and the name
+       * they arrived under stays on `eventName` for the reply that has to know it.
+       */
       return isDoorbellRingPayload(packet.data) ? { eventName, id: packet.data.device_id, kind: "doorbellRing", payload: packet.data } : null;
 
     case EVENT_DOORBELL_CANCEL:
@@ -420,6 +426,22 @@ export function classifyPacket(packet: AccessEventPacket): Nullable<AccessWireEv
       // activity log additions, for example, all reach consumers on the raw packet rail without being folded into state.
       return null;
   }
+}
+
+/**
+ * Whether a doorbell ring came from a doorbell wired to a hub rather than from a reader's call, read from the name the ring arrived under. A wired ring and a
+ * reader's call share one event kind and one payload, and differ in how the controller takes a reply to them, which `answerDoorbell` and `declineDoorbell` settle
+ * on their own, so a consumer reads this to tell the two apart rather than spelling the wired name itself.
+ *
+ * @param eventName - The name a ring arrived under: a `doorbellRing` event's `eventName`, or a raw packet's `event`.
+ *
+ * @returns `true` for a ring from a wired doorbell, `false` for any other name.
+ *
+ * @category Events
+ */
+export function isWiredDoorbellRing(eventName: string): boolean {
+
+  return eventName === EVENT_DOORBELL_RING_WIRED;
 }
 
 /**

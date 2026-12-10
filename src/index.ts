@@ -87,7 +87,9 @@ export type { AccessAuthReloginPayload, AccessConnectionTransitionPayload, Acces
 // records as these rather than as the wire types, and the compiler names every member its client's own census may not have established.
 export type { AccessState, AccessStateDevice, AccessStateDoor, AccessStateFloor, AccessStateRoot } from "./protocol/reducer.ts";
 export type { AccessTypedEvent, AccessWireEvent } from "./protocol/events.ts";
-export { isAccessEventPacket } from "./protocol/events.ts";
+// The wired-ring check publishes beside the packet guard. A ring from a doorbell wired to a hub and a reader's call arrive as one event kind, so a consumer telling
+// them apart, on the typed rail by a ring's `eventName` or on the raw rail by a packet's own name, reads the library's answer rather than spelling the wired name.
+export { isAccessEventPacket, isWiredDoorbellRing } from "./protocol/events.ts";
 export type { AccessEventsPacketIdKind, AccessEventsPacketNoIdKind } from "./diagnostics.ts";
 
 // Vocabulary - the cross-channel translations the controller's own inconsistent spelling makes necessary. Value exports because a consumer calls the folds and reads

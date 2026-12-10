@@ -43,6 +43,18 @@ export interface AccessCredentials {
 }
 
 /**
+ * The account a credential session belongs to, as the controller's own account record names it: the account's identifier and its username. A command that the
+ * controller attributes to a person reads it, which is why the session keeps it beside the privilege verdict read from the same record.
+ *
+ * @category Transport
+ */
+export interface AccessAccountIdentity {
+
+  readonly id: string;
+  readonly username: string;
+}
+
+/**
  * Construction options for {@link AuthSession}. The session performs its handshake through the supplied {@link Transport}, its one peer dependency beside an optional
  * logger - the import points downward (`AuthSession` -> `Transport`), never the reverse.
  *
@@ -92,6 +104,9 @@ export class AuthSession {
    */
   #isAdmin: Nullable<boolean> = null;
 
+  // The account the privilege check read beside that verdict, or null while none has been read. It is written and cleared with the verdict, at the same write.
+  #account: Nullable<AccessAccountIdentity> = null;
+
   /* The coalescing gates, each built once over the single run it guards. Every overlapping caller shares that run and the gate retains nothing between runs, which
    * is what keeps two handshakes from writing credentials against each other and two privilege checks from settling out of order.
    */
@@ -114,14 +129,26 @@ export class AuthSession {
 
   /**
    * Whether the authenticated account holds administrative privilege, or `null` when that is undetermined or no session is held. The verdict is the credentials'
-   * own: {@link AuthSession.refreshAdminStatus} records it, {@link AuthSession.logout} and a privilege check whose own 401 survived its relogin return it to
-   * undetermined, and a failed relogin on any other request keeps it. It is reported only while {@link AuthSession.isAuthenticated} holds, so a session that lost
-   * its cookie never reports a privilege it no longer demonstrates, a verdict recorded after that loss included, and the recorded verdict reads again once a relogin
-   * re-establishes the session. A relogin drops the cookie before its handshake, so this reads `null` while any relogin is in flight.
+   * own: {@link AuthSession.refreshAdminStatus} records it, {@link AuthSession.login}, {@link AuthSession.logout} and a privilege check whose own 401 survived its
+   * relogin return it to undetermined, and a failed relogin on any other request keeps it. It is reported only while {@link AuthSession.isAuthenticated} holds, so
+   * a session that lost its cookie never reports a privilege it no longer demonstrates, a verdict recorded after that loss included, and the recorded verdict reads
+   * again once a relogin re-establishes the session. A relogin drops the cookie before its handshake, so this reads `null` while any relogin is in flight.
    */
   get isAdmin(): Nullable<boolean> {
 
     return this.isAuthenticated ? this.#isAdmin : null;
+  }
+
+  /**
+   * The account the credentials belong to, as the privilege check last read it from the controller's account record, or `null` while no check has read one. It is
+   * recorded and cleared with the privilege verdict, so it describes the credentials the verdict describes: kept across a relogin with the same credentials and a
+   * check that learned nothing, and cleared by {@link AuthSession.login}, {@link AuthSession.logout}, and a check whose own 401 survived its relogin. Unlike the
+   * verdict it is reported whether or not a cookie is held, because it names whose credentials these are rather than what a live session demonstrates, so a relogin
+   * in flight leaves it readable.
+   */
+  get account(): Nullable<AccessAccountIdentity> {
+
+    return this.#account;
   }
 
   /**
@@ -158,7 +185,8 @@ export class AuthSession {
 
   /**
    * Authenticate with the controller. Retains the credentials for later relogin, performs the handshake - a fresh CSRF token read from the controller root, then one
-   * login - and on failure throws.
+   * login - and on failure throws. A login begins a session of its own, so the privilege verdict and the account an earlier session recorded return to undetermined
+   * at its start rather than describing credentials it may not share.
    *
    * @param credentials - The controller address and account credentials.
    * @param opts        - Optional abort signal threaded through the handshake requests.
@@ -179,6 +207,8 @@ export class AuthSession {
     const session = { ...credentials };
 
     this.#credentials = session;
+    this.#isAdmin = null;
+    this.#account = null;
 
     if(!(await this.#handshake(session, opts))) {
 
@@ -191,10 +221,12 @@ export class AuthSession {
 
   /**
    * End the session and forget the credentials. After logout a fresh {@link AuthSession.login} is required; the relogin hook will not re-authenticate (there are no
-   * credentials to use), which is the correct response to an explicit logout. The privilege verdict returns to undetermined along with the session that earned it.
+   * credentials to use), which is the correct response to an explicit logout. The privilege verdict and the account return to undetermined along with the session
+   * that read them.
    */
   logout(): void {
 
+    this.#account = null;
     this.#cookie = null;
     this.#credentials = null;
     this.#csrfToken = null;
@@ -346,7 +378,7 @@ export class AuthSession {
      */
     if(response.statusCode === 401) {
 
-      return this.#commitAdmin(null, credentials);
+      return this.#commitAdmin({ account: null, credentials, isAdmin: null });
     }
 
     // Any other status is not a verdict on the account: a refusal of this one request, or a controller limiting requests or not ready yet, whose answer the
@@ -382,10 +414,17 @@ export class AuthSession {
 
     const scopes = body["scopes"];
 
+    /* The same record names the account itself, read through the same guards: an identifier and a username, each a string, or no account at all. It is committed
+     * with the verdict and nowhere else, so the verdict and the account always describe the same check of the same credentials.
+     */
+    const id = body["id"];
+    const username = body["username"];
+    const account = ((typeof id === "string") && (typeof username === "string")) ? { id, username } : null;
+
     // No grant list at all is the controller reporting an account that holds none, which is a real answer: the account is not an administrator.
     if(scopes === undefined) {
 
-      return this.#commitAdmin(false, credentials);
+      return this.#commitAdmin({ account, credentials, isAdmin: false });
     }
 
     // A grant list of some other shape is not an answer we can read. Treating it as an absent list would report a privileged account as unprivileged on the
@@ -397,22 +436,25 @@ export class AuthSession {
       return this.isAdmin;
     }
 
-    return this.#commitAdmin(scopes.includes(ADMIN_SCOPE), credentials);
+    return this.#commitAdmin({ account, credentials, isAdmin: scopes.includes(ADMIN_SCOPE) });
   }
 
-  // The single site that writes the privilege verdict, so the staleness check cannot be forgotten at one of them. A verdict is committed only while the session it
-  // describes is still the current one: a logout or a fresh login landing under the awaits above makes the answer describe a session that no longer exists, and
-  // writing it would attribute one session's privileges to another. The return reads through the getter rather than echoing the value, because the credentials can
-  // still be current while no cookie is held - another request's relogin failed while this check's answer was in flight - and the verdict then stays recorded,
-  // unreported, until a relogin re-establishes the session.
-  #commitAdmin(value: Nullable<boolean>, credentials: AccessCredentials): Nullable<boolean> {
+  /* The single site that writes the privilege verdict and the account read beside it, so the staleness check cannot be forgotten at one of them. Both are committed
+   * only while the session they describe is still the current one: a logout or a fresh login landing under the awaits above makes the answer describe a session that
+   * no longer exists, and writing it would attribute one session's privileges and account to another. The return reads through the getter rather than echoing the
+   * value, because the credentials can still be current while no cookie is held - another request's relogin failed while this check's answer was in flight - and the
+   * verdict then stays recorded, unreported, until a relogin re-establishes the session.
+   */
+  #commitAdmin({ account, credentials, isAdmin }: { readonly account: Nullable<AccessAccountIdentity>; readonly credentials: AccessCredentials;
+    readonly isAdmin: Nullable<boolean>; }): Nullable<boolean> {
 
     if(this.#credentials !== credentials) {
 
       return this.isAdmin;
     }
 
-    this.#isAdmin = value;
+    this.#account = account;
+    this.#isAdmin = isAdmin;
 
     return this.isAdmin;
   }

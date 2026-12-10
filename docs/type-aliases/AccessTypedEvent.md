@@ -115,7 +115,9 @@ The discriminated union of every notification the library models, produced by th
 **Activity signals** describe something that happened rather than a change of condition, and the reducer returns state untouched for them:
 
 - `doorbellRing` - a doorbell was pressed. Attributed to the reader that rang, taken from the payload rather than the envelope, because the envelope identifier on
-  this notification is a per-notification value rather than a device.
+  this notification is a per-notification value rather than a device. A reader's call and a doorbell wired to a hub both produce it, `eventName` saying which.
+  The wired source is uncaptured: its name and payload are read from the controller's own web interface, which handles it as a ring, and no capture or wired
+  hardware confirms either.
 - `doorbellCancel` - a ring was cancelled or otherwise ended.
 - `tamperAlert` - hardware raised a tamper alert. Attributed to the device its payload names, for the same reason a ring is.
 - `unlock` - a door was unlocked.

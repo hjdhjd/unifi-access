@@ -6,16 +6,21 @@ import { ACCESS_METHOD_KEYS, ACCESS_METHOD_ROW_TAG, accessMethodValue } from "..
 import type { AccessDeviceConfig, AccessDeviceConfigPayload, Nullable } from "../types/index.ts";
 import type { AccessResponse, HttpMethod } from "../transport/http.ts";
 import type { AccessState, AccessStateDevice } from "../protocol/reducer.ts";
-import { accessMethodsEndpoint, deviceRestartEndpoint, deviceSettingsEndpoint } from "./endpoints.ts";
+import { accessMethodsEndpoint, deviceRestartEndpoint, deviceSettingsEndpoint, doorbellReplyEndpoint } from "./endpoints.ts";
 import { deviceAccessMethodStates, deviceDisplayName, isCamera, isHub, isTamperCapable as readTamperCapability, tamperState as readTamperState,
   selectAccessPoints } from "../state/selectors.ts";
 import type { AccessDeviceContext } from "./context.ts";
 import type { AccessMethod } from "../protocol/vocabulary.ts";
+import type { AccessTypedEvent } from "../protocol/events.ts";
+import { isWiredDoorbellRing } from "../protocol/events.ts";
 import { readResultEnvelope } from "../protocol/envelope.ts";
 
 // The sentence a refused restart falls back to when the controller sent no message of its own. The endpoint answers the same result envelope the door commands do,
 // so it reports a refusal the same way, and this names the command that drew it.
 const DEVICE_RESTART_REFUSED = "The UniFi Access controller refused the device restart.";
+
+// The sentence a refused doorbell reply falls back to when the controller sent no message of its own, on the same terms as the restart's.
+const DOORBELL_REPLY_REFUSED = "The UniFi Access controller refused the doorbell reply.";
 
 /**
  * The read-only core every projection shares. A projection is **a live view, not a cached record**: it holds only its context and a pre-bound selector, and every
@@ -374,6 +379,50 @@ export class AccessDevice extends Projection<AccessStateDevice> {
   }
 
   /**
+   * Answer a doorbell ring, accepting the call. Write-through: the controller ends the ring, and the realtime stream reports it.
+   *
+   * The ring is the reply's argument, so the caller never chooses how the reply is carried: it goes to the device that rang, on the resource that ring's source
+   * takes - a reader's call on one, a doorbell wired to a hub on another - told apart by the name the ring arrived under. Call it on the handle of the device the
+   * ring's `id` names; a ring naming a device the registry does not hold has no handle to answer it through.
+   *
+   * A reply to a reader's call names the account the credential session belongs to, so the controller attributes it to that account, and goes without one while
+   * none is held. A reply to a wired doorbell takes the shape the controller's own web interface sends, naming the ring's door and no account, and no capture or
+   * wired hardware confirms it.
+   *
+   * @param ring - The `doorbellRing` event to answer.
+   * @param opts - Optional abort signal.
+   *
+   * @throws {TypeError} If this handle is not the device that rang, or a wired doorbell's ring names no door - raised before anything is sent.
+   * @throws {@link AccessCapabilityError} when this client has no path that can carry the reply - one held to the official API, which cannot express it, or one
+   *   holding only a token, whose credentials the Access application's own endpoints require. {@link AccessApiError} when the controller accepts the request but
+   *   refuses the reply, the classified `FatalError` on a non-2xx, or a transport-level `AccessError` on failure.
+   */
+  async answerDoorbell(ring: Extract<AccessTypedEvent, { kind: "doorbellRing" }>, opts: { signal?: AbortSignal } = {}): Promise<void> {
+
+    await this.#replyToDoorbell(ring, "accept", opts);
+  }
+
+  /**
+   * Decline a doorbell ring. Write-through: the controller ends the ring, and the realtime stream reports it.
+   *
+   * The reply is addressed and shaped exactly as {@link AccessDevice.answerDoorbell}'s is, with the decline in place of the acceptance. A decline of a reader's call
+   * needs the account the credential session belongs to: the controller refuses one sent without it, so a decline fails while no account is held - after a
+   * connect-time privilege check that could not read the account, until the next check does.
+   *
+   * @param ring - The `doorbellRing` event to decline.
+   * @param opts - Optional abort signal.
+   *
+   * @throws {TypeError} If this handle is not the device that rang, or a wired doorbell's ring names no door - raised before anything is sent.
+   * @throws {@link AccessCapabilityError} when this client has no path that can carry the reply - one held to the official API, which cannot express it, or one
+   *   holding only a token, whose credentials the Access application's own endpoints require. {@link AccessApiError} when the controller accepts the request but
+   *   refuses the reply, as it does a reader's decline sent with no account, the classified `FatalError` on a non-2xx, or a transport-level `AccessError` on failure.
+   */
+  async declineDoorbell(ring: Extract<AccessTypedEvent, { kind: "doorbellRing" }>, opts: { signal?: AbortSignal } = {}): Promise<void> {
+
+    await this.#replyToDoorbell(ring, "denied", opts);
+  }
+
+  /**
    * Issue one authenticated request against a fully-qualified URL and return the 2xx-classified response. This is the single home of the device-command mechanic -
    * the method default, the body convention, and the status classification - so every command shares one definition rather than re-spelling the request shape.
    *
@@ -437,5 +486,59 @@ export class AccessDevice extends Projection<AccessStateDevice> {
   protected absenceMessage(): string {
 
     return "Device " + this.id + " is no longer present in the UniFi Access controller state.";
+  }
+
+  /* The one reply both doorbell verbs send, the verb supplied as the wire's `response`. The ring's own device is the address, in the path and the body alike, so a
+   * handle that is not that device refuses rather than sending a reply the controller would read as coming from elsewhere. Which resource and which body follow
+   * from the name the ring arrived under, read through the classifier's own predicate so the wired name is spelled once.
+   */
+  async #replyToDoorbell(ring: Extract<AccessTypedEvent, { kind: "doorbellRing" }>, response: "accept" | "denied", opts: { signal?: AbortSignal }): Promise<void> {
+
+    const ringing = ring.payload.device_id;
+
+    if(ringing !== this.id) {
+
+      throw new TypeError("A doorbell ring is answered through the handle of the device that rang, and device " + ringing + " is not this one.");
+    }
+
+    const reply = this.#doorbellReply(ring, response);
+
+    await this.ctx.routing.routedDirect({
+
+      deviceId: this.id,
+      direct: async (): Promise<void> => {
+
+        const answer = await this.dispatch(doorbellReplyEndpoint(this.ctx.host, ringing, reply.kind),
+          { body: reply.body, method: "POST", ...((opts.signal !== undefined) && { signal: opts.signal }) });
+
+        this.requireDomainSuccess(answer, DOORBELL_REPLY_REFUSED);
+      },
+      operation: (response === "accept") ? "a doorbell answer" : "a doorbell decline",
+      ...((opts.signal !== undefined) && { signal: opts.signal })
+    });
+  }
+
+  /* The resource and the body a reply to this ring takes. A reader's call is replied to with the account the session belongs to, read when the reply is composed
+   * because the session reads it after the context is built, and without one while none is held. A wired doorbell is replied to in the shape the controller's own
+   * web interface sends, which names the ring's door and no account, so a wired ring naming no door cannot be replied to at all.
+   */
+  #doorbellReply(ring: Extract<AccessTypedEvent, { kind: "doorbellRing" }>, response: "accept" | "denied"): { body: Record<string, string>; kind: "reader" | "wired" } {
+
+    const payload = ring.payload;
+
+    if(!isWiredDoorbellRing(ring.eventName)) {
+
+      const account = this.ctx.account();
+
+      return { body: { "device_id": payload.device_id, "request_id": payload.request_id, response,
+        ...((account !== null) && { "user_id": account.id, "user_name": account.username }) }, kind: "reader" };
+    }
+
+    if(payload.door_id === undefined) {
+
+      throw new TypeError("A wired doorbell's ring is answered by naming its door, and this ring names none.");
+    }
+
+    return { body: { "device_id": payload.device_id, "door_id": payload.door_id, "request_id": payload.request_id, response }, kind: "wired" };
   }
 }

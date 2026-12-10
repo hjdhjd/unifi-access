@@ -38,6 +38,7 @@ import { doorStateEntry, officialDeviceRecord, officialDoorRecord } from "./cens
 import { officialDoorListingUrl, officialHost, officialNotificationUrl } from "../official/endpoints.ts";
 import { selectController, selectControllerName, selectDoorStates } from "../state/selectors.ts";
 import { ACCESS_API_PATH_PREFIX } from "../settings.ts";
+import type { AccessAccountIdentity } from "../transport/auth.ts";
 import type { AccessDevice } from "../devices/device.ts";
 import type { AccessDeviceContext } from "../devices/context.ts";
 import { AccessDeviceRegistry } from "../devices/registry.ts";
@@ -331,10 +332,11 @@ export class AccessClient implements AsyncDisposable {
     /* The narrow surface every projection reads through, built here at the composition root so the devices tier depends on exactly the members it needs. It is
      * built in every mode, because every mode has a census to project over: the transport is what a mode may lack, and a client with none carries a null there
      * rather than withholding the projections. Which commands such a projection can actually issue is the routing decision's question, not the registry's. Its
-     * `host` is the controller's URL authority, because the devices tier reads it for nothing but the endpoint URLs it builds.
+     * `host` is the controller's URL authority, because the devices tier reads it for nothing but the endpoint URLs it builds, and its `account` reads through to
+     * the credential session on every call, because the session reads the account only after this is built.
      */
-    const context: AccessDeviceContext = { host: parts.authority, log: parts.log, routing: parts.routing, store: parts.store,
-      transport: parts.direct?.transport ?? null };
+    const context: AccessDeviceContext = { account: (): Nullable<AccessAccountIdentity> => parts.direct?.auth.account ?? null, host: parts.authority, log: parts.log,
+      routing: parts.routing, store: parts.store, transport: parts.direct?.transport ?? null };
 
     this.#registry = new AccessDeviceRegistry(context);
 

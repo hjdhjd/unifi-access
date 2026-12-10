@@ -115,6 +115,23 @@ export function deviceLockEndpoint(host: string, id: string): string {
 }
 
 /**
+ * The endpoint that answers or declines a doorbell ring, addressed to the device that rang. A reader's call is replied to on one resource and a doorbell wired to
+ * a hub on another, because the controller takes each of those replies in a shape of its own; the caller decides which, from the name the ring arrived under.
+ *
+ * @param host - The controller's URL authority: the address without a scheme, an IPv6 literal bracketed and any port kept.
+ * @param id   - The `unique_id` of the device that rang.
+ * @param kind - `"wired"` for a ring from a doorbell wired to a hub, `"reader"` for a reader's call.
+ *
+ * @returns The fully-qualified endpoint URL.
+ *
+ * @category Devices
+ */
+export function doorbellReplyEndpoint(host: string, id: string, kind: "reader" | "wired"): string {
+
+  return deviceEndpoint(host, id) + ((kind === "wired") ? "/reply_remote_hw" : "/reply_remote");
+}
+
+/**
  * The endpoint that unlocks a door, or closes one that is held open.
  *
  * The resource is the door rather than the hardware driving it, which is what lets one multi-door hub address each of its doors independently - the device endpoint

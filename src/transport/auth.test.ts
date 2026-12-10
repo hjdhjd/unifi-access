@@ -1295,4 +1295,143 @@ describe("AuthSession", () => {
       assert.equal(await auth.refreshAdminStatus(), false);
     });
   });
+
+  describe("the account the privilege check reads", () => {
+
+    // The account record's own members, synthetic in their values: the identity a reply names, beside the grant list the verdict is read from.
+    const ACCOUNT = { id: "00000000-0000-4000-8000-0000000000a1", username: "Test Name 1" };
+    const ACCOUNT_RECORD = { "first_name": "Ada", "id": ACCOUNT.id, "scopes": [ADMIN_SCOPE], "username": ACCOUNT.username };
+
+    // Log in and record the account and a true verdict, so every case below starts from both held and reads what the case under test did to them.
+    async function recordAccount(fixture: AuthFixture): Promise<void> {
+
+      await login(fixture);
+      fixture.pool.intercept({ method: "GET", path: SELF_PATH }).reply(200, ACCOUNT_RECORD);
+
+      assert.equal(await fixture.auth.refreshAdminStatus(), true);
+      assert.deepEqual(fixture.auth.account, ACCOUNT, "the check should record the account before the case under test runs");
+    }
+
+    test("records the account's identifier and username from the record the verdict is read from, and nothing else of it", async () => {
+
+      const fixture = makeAuth();
+
+      assert.equal(fixture.auth.account, null, "no account is held before any check has read one");
+
+      await recordAccount(fixture);
+
+      // The grant-less record still names its account, which is recorded beside the false verdict it produces.
+      fixture.pool.intercept({ method: "GET", path: SELF_PATH }).reply(200, { "id": "00000000-0000-4000-8000-0000000000a2", "username": "Test Name 2" });
+
+      assert.equal(await fixture.auth.refreshAdminStatus(), false);
+      assert.deepEqual(fixture.auth.account, { id: "00000000-0000-4000-8000-0000000000a2", username: "Test Name 2" });
+    });
+
+    test("records no account from a record whose identifier or username is not text", async () => {
+
+      for(const record of [ { "id": 7, "username": ACCOUNT.username }, { "id": ACCOUNT.id }, { "username": ACCOUNT.username }, { "id": ACCOUNT.id, "username": null } ]) {
+
+        const fixture = makeAuth();
+
+        // eslint-disable-next-line no-await-in-loop
+        await recordAccount(fixture);
+        fixture.pool.intercept({ method: "GET", path: SELF_PATH }).reply(200, { ...record, "scopes": [ADMIN_SCOPE] });
+
+        // eslint-disable-next-line no-await-in-loop
+        assert.equal(await fixture.auth.refreshAdminStatus(), true, JSON.stringify(record));
+        assert.equal(fixture.auth.account, null, JSON.stringify(record));
+      }
+    });
+
+    test("keeps the account across a relogin with the same credentials and across checks that learned nothing", async () => {
+
+      const fixture = makeWiredAuth();
+      const { auth, host, pool, transport } = fixture;
+
+      await recordAccount(fixture);
+
+      // A relogin drops the cookie and signs in again with the credentials it holds, which are the same account's, so the account stays what it was.
+      pool.intercept({ method: "GET", path: "/r" }).reply(401, "stale");
+      interceptRoot(pool);
+      replyLogin(pool, "TOKEN=second; Path=/", "csrf2");
+      pool.intercept({ method: "GET", path: "/r" }).reply(200, { ok: 1 });
+
+      assert.equal((await transport.send(url(host, "/r"))).statusCode, 200);
+      assert.deepEqual(auth.account, ACCOUNT, "a relogin with the same credentials keeps the account");
+
+      // A check the controller refused, one it answered in a shape the check does not read, and one that never reached it each learned nothing.
+      pool.intercept({ method: "GET", path: SELF_PATH }).reply(403, "refused");
+      await auth.refreshAdminStatus();
+      pool.intercept({ method: "GET", path: SELF_PATH }).reply(200, { "id": "00000000-0000-4000-8000-0000000000a2", "scopes": 42, "username": "Test Name 2" });
+      await auth.refreshAdminStatus();
+      pool.intercept({ method: "GET", path: SELF_PATH }).replyWithError(errnoError("connect ECONNREFUSED", "ECONNREFUSED"));
+      await auth.refreshAdminStatus();
+
+      assert.deepEqual(auth.account, ACCOUNT, "a check that learned nothing keeps the account it last read");
+    });
+
+    test("keeps the account readable while a failed relogin leaves no session, where the verdict goes unreported", async () => {
+
+      const fixture = makeWiredAuth();
+
+      await recordAccount(fixture);
+      await failRelogin(fixture, 503);
+
+      assert.equal(fixture.auth.isAdmin, null, "the verdict is reported only while a session is held");
+      assert.deepEqual(fixture.auth.account, ACCOUNT, "the account names whose credentials these are, which a lost cookie does not change");
+    });
+
+    test("clears the account on logout, on a check whose 401 survived, and with the verdict on a fresh login", async () => {
+
+      const loggedOut = makeAuth();
+
+      await recordAccount(loggedOut);
+      loggedOut.auth.logout();
+
+      assert.equal(loggedOut.auth.account, null, "a logout clears the account");
+
+      const refused = makeAuth();
+
+      await recordAccount(refused);
+      refused.pool.intercept({ method: "GET", path: SELF_PATH }).reply(401, "stale");
+
+      assert.equal(await refused.auth.refreshAdminStatus(), null);
+      assert.equal(refused.auth.account, null, "a 401 the session could not recover clears the account with the verdict");
+
+      // A fresh login begins a session of its own, so neither the account nor the verdict an earlier session recorded describes it until a check reads them again.
+      const relogged = makeAuth();
+
+      await recordAccount(relogged);
+      interceptRoot(relogged.pool);
+      replyLogin(relogged.pool, "TOKEN=fresh; Path=/", "csrf9");
+      await relogged.auth.login({ host: relogged.host, password: "p2", username: "u2" });
+
+      assert.equal(relogged.auth.isAuthenticated, true);
+      assert.equal(relogged.auth.account, null, "a fresh login clears the account");
+      assert.equal(relogged.auth.isAdmin, null, "and the verdict, which the new session has not yet earned");
+    });
+
+    test("discards an account that resolves after a fresh login replaced the session it was read for", async () => {
+
+      const fixture = makeAuth();
+      const { auth, host, pool } = fixture;
+
+      await login(fixture);
+
+      const answer = heldReply(200, ACCOUNT_RECORD);
+
+      pool.intercept({ method: "GET", path: SELF_PATH }).reply(answer.reply);
+
+      const pending = auth.refreshAdminStatus();
+
+      interceptRoot(pool);
+      replyLogin(pool, "TOKEN=fresh; Path=/", "csrf9");
+      await auth.login({ host, password: "p2", username: "u2" });
+      answer.release();
+      await pending;
+
+      assert.equal(auth.account, null, "an account read for one session is never written to the session that replaced it");
+      assert.equal(auth.isAdmin, null);
+    });
+  });
 });

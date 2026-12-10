@@ -8,7 +8,7 @@
 import type { AccessBootstrapConfig, AccessEventPacket, DeepWirePartial } from "../types/index.ts";
 import { DEVICE_FIELD_EXCLUSIONS, DEVICE_FIELD_MAP, DEVICE_FIELD_PROJECTIONS, DEVICE_NOTIFICATION_MEMBERS, DOOR_STATE_FACT_GUARDS, LOCATION_FIELD_EXCLUSIONS,
   LOCATION_FIELD_MAP, LOCATION_NOTIFICATION_MEMBERS, ORIGINAL_DEVICE_FIELD_EXCLUSIONS, ORIGINAL_LOCATION_FIELD_EXCLUSIONS, classifyPacket,
-  isAccessEventPacket } from "./events.ts";
+  isAccessEventPacket, isWiredDoorbellRing } from "./events.ts";
 import { DOORBELL_ID, DOOR_HUB, DOOR_MINI, DOOR_ULTRA, FLOOR_2026, MINI_ID, READER_ID, UAH_ID, ULTRA_ID, capturedPackets, classifyAs,
   findPacket } from "./capture.helpers.ts";
 import { describe, test } from "node:test";
@@ -685,6 +685,33 @@ describe("the doorbell and unlock specimens", () => {
     const nearMiss = { ...packet, data: withoutKey(packet.data ?? {}, "device_id") } as AccessEventPacket;
 
     assert.equal(classifyPacket(nearMiss), null);
+  });
+
+  test("a wired doorbell's ring classifies as a ring, attributed the same way and keeping the name it arrived under", () => {
+
+    /* This packet is derived rather than captured: no capture holds the wired name, so the historical ring specimen is renamed and given the members the
+     * controller's own web interface reads beside a wired ring's payload. It stays out of the corpus because nothing on the wire confirms it.
+     */
+    const packet = findPacket((entry) => entry.event === "access.remote_view", "the historical ring specimen");
+    const wired = { ...packet, data: { ...packet.data, "device_groups": [], "device_resources": [], "port_name": "Test Name 1" },
+      event: "access.hw.door_bell" } as AccessEventPacket;
+    const event = classifyPacket(wired);
+
+    assert.equal(event?.kind, "doorbellRing");
+    assert.equal(event.id, READER_ID);
+    assert.equal(event.eventName, "access.hw.door_bell");
+    assert.equal(isWiredDoorbellRing(event.eventName), true);
+
+    // The same admission as a reader's ring: a wired ring naming no device is not classified either.
+    assert.equal(classifyPacket({ ...wired, data: withoutKey(wired.data ?? {}, "device_id") } as AccessEventPacket), null);
+  });
+
+  test("only the wired name reads as a wired ring", () => {
+
+    for(const name of [ "access.remote_view", "access.remote_view.change", "access.hw.door_bell.change", "" ]) {
+
+      assert.equal(isWiredDoorbellRing(name), false, name);
+    }
   });
 
   test("a ring cancellation missing the call it should name is not classified", () => {

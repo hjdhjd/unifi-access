@@ -331,6 +331,54 @@ The carrying device's identifier, or `null` when there is none.
 
 ## Methods
 
+### answerDoorbell()
+
+```ts
+answerDoorbell(ring, opts?): Promise<void>;
+```
+
+Answer a doorbell ring, accepting the call. Write-through: the controller ends the ring, and the realtime stream reports it.
+
+The ring is the reply's argument, so the caller never chooses how the reply is carried: it goes to the device that rang, on the resource that ring's source
+takes - a reader's call on one, a doorbell wired to a hub on another - told apart by the name the ring arrived under. Call it on the handle of the device the
+ring's `id` names; a ring naming a device the registry does not hold has no handle to answer it through.
+
+A reply to a reader's call names the account the credential session belongs to, so the controller attributes it to that account, and goes without one while
+none is held. A reply to a wired doorbell takes the shape the controller's own web interface sends, naming the ring's door and no account, and no capture or
+wired hardware confirms it.
+
+#### Parameters
+
+| Parameter | Type | Description |
+| ------ | ------ | ------ |
+| `ring` | \{ `eventName`: `string`; `id`: `string`; `kind`: `"doorbellRing"`; `payload`: [`AccessEventDoorbellRingInterface`](AccessEventDoorbellRingInterface.md); \} | The `doorbellRing` event to answer. |
+| `ring.eventName` | `string` | - |
+| `ring.id` | `string` | - |
+| `ring.kind` | `"doorbellRing"` | - |
+| `ring.payload` | [`AccessEventDoorbellRingInterface`](AccessEventDoorbellRingInterface.md) | - |
+| `opts?` | \{ `signal?`: `AbortSignal`; \} | Optional abort signal. |
+| `opts.signal?` | `AbortSignal` | - |
+
+#### Returns
+
+`Promise`\<`void`\>
+
+#### Throws
+
+If this handle is not the device that rang, or a wired doorbell's ring names no door - raised before anything is sent.
+
+#### Throws
+
+[AccessCapabilityError](../classes/AccessCapabilityError.md) when this client has no path that can carry the reply - one held to the official API, which cannot express it, or one
+  holding only a token, whose credentials the Access application's own endpoints require. [AccessApiError](../classes/AccessApiError.md) when the controller accepts the request but
+  refuses the reply, the classified `FatalError` on a non-2xx, or a transport-level `AccessError` on failure.
+
+#### Inherited from
+
+[`AccessDevice`](AccessDevice.md).[`answerDoorbell`](AccessDevice.md#answerdoorbell)
+
+***
+
 ### close()
 
 ```ts
@@ -372,6 +420,50 @@ say rather than this library's.
 [AccessCapabilityError](../classes/AccessCapabilityError.md) when the client holds no direct path and its official rail is absent, revoked, or refused for this device,
   [AccessApiError](../classes/AccessApiError.md) when the controller accepts the request but reports the close unsuccessful, the classified `FatalError` on a non-2xx, or a
   transport-level `AccessError` on failure.
+
+***
+
+### declineDoorbell()
+
+```ts
+declineDoorbell(ring, opts?): Promise<void>;
+```
+
+Decline a doorbell ring. Write-through: the controller ends the ring, and the realtime stream reports it.
+
+The reply is addressed and shaped exactly as [AccessDevice.answerDoorbell](AccessDevice.md#answerdoorbell)'s is, with the decline in place of the acceptance. A decline of a reader's call
+needs the account the credential session belongs to: the controller refuses one sent without it, so a decline fails while no account is held - after a
+connect-time privilege check that could not read the account, until the next check does.
+
+#### Parameters
+
+| Parameter | Type | Description |
+| ------ | ------ | ------ |
+| `ring` | \{ `eventName`: `string`; `id`: `string`; `kind`: `"doorbellRing"`; `payload`: [`AccessEventDoorbellRingInterface`](AccessEventDoorbellRingInterface.md); \} | The `doorbellRing` event to decline. |
+| `ring.eventName` | `string` | - |
+| `ring.id` | `string` | - |
+| `ring.kind` | `"doorbellRing"` | - |
+| `ring.payload` | [`AccessEventDoorbellRingInterface`](AccessEventDoorbellRingInterface.md) | - |
+| `opts?` | \{ `signal?`: `AbortSignal`; \} | Optional abort signal. |
+| `opts.signal?` | `AbortSignal` | - |
+
+#### Returns
+
+`Promise`\<`void`\>
+
+#### Throws
+
+If this handle is not the device that rang, or a wired doorbell's ring names no door - raised before anything is sent.
+
+#### Throws
+
+[AccessCapabilityError](../classes/AccessCapabilityError.md) when this client has no path that can carry the reply - one held to the official API, which cannot express it, or one
+  holding only a token, whose credentials the Access application's own endpoints require. [AccessApiError](../classes/AccessApiError.md) when the controller accepts the request but
+  refuses the reply, as it does a reader's decline sent with no account, the classified `FatalError` on a non-2xx, or a transport-level `AccessError` on failure.
+
+#### Inherited from
+
+[`AccessDevice`](AccessDevice.md).[`declineDoorbell`](AccessDevice.md#declinedoorbell)
 
 ***
 

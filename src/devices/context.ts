@@ -2,6 +2,7 @@
  *
  * context.ts: The narrow, package-internal dependency surface a device projection needs from the client.
  */
+import type { AccessAccountIdentity } from "../transport/auth.ts";
 import type { AccessLogging } from "../logging.ts";
 import type { AccessRoutingView } from "../client/routing.ts";
 import type { Nullable } from "../types/index.ts";
@@ -38,10 +39,15 @@ export type StateReader = Pick<StateStore, "observe" | "snapshot">;
  * `log` is carried on the same terms as every other subsystem the composition root wires together, each of which receives the client's own injected logger
  * regardless of whether it calls it yet; keeping the shape consistent here is what spares a future projection that does need to log from widening this type.
  *
+ * `account` answers the account the credential session belongs to, or `null` where none is held or none has been read yet. It is an accessor rather than a value
+ * because the context is built before connect's privilege check reads the account, and a session can read it again or drop it later, so a command reads it at the
+ * moment it sends.
+ *
  * @category Devices
  */
 export interface AccessDeviceContext {
 
+  readonly account: () => Nullable<AccessAccountIdentity>;
   readonly host: string;
   readonly log: AccessLogging;
   readonly routing: AccessRoutingView;

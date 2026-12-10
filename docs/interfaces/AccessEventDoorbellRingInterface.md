@@ -13,6 +13,10 @@ current capture generation, while the optional members are the ones the current 
 than a malformed one. Event shapes vary by door hub and reader type, and gate (UGT) topologies are unverified against any capture in hand, so a consumer running on
 that hardware should expect the payload to differ from what is modeled here.
 
+A doorbell wired to a hub rings under a name of its own, and the controller's own web interface reads that ring as this payload with `device_groups`,
+`device_resources`, and `port_name` beside it. That source is uncaptured - no capture or wired hardware confirms it - so those members are not declared here,
+and a wired ring is read through the members declared above, on the same admission a reader's ring takes.
+
 ## Properties
 
 | Property | Type |

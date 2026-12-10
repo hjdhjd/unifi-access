@@ -7,7 +7,7 @@
 import { AccessAbortedError, AccessApiError, AccessBootstrapError, AccessNetworkError, AccessProtocolError } from "../errors.ts";
 import type { AccessConnectionTransitionPayload, AccessStoreDispatchPayload } from "../diagnostics.ts";
 import { CONTROLLER_PATH, HOST, LOGIN_PATH, SELF_PATH, TOPOLOGY_PATH, mockController } from "./client-modes.helpers.ts";
-import { DOOR_HUB, UAH_ID } from "../protocol/capture.helpers.ts";
+import { DOOR_HUB, READER_ID, UAH_ID, findPacket } from "../protocol/capture.helpers.ts";
 import type { Interceptable, MockAgent } from "undici";
 import { TestClock, capturingLog, expectAt, present, settle, settleUntil, silentLog } from "homebridge-plugin-utils/testing";
 import { accessBootstrap2026Fixture, accessControllerInfoFixture } from "../protocol/topology.fixtures.ts";
@@ -714,6 +714,44 @@ describe("AccessClient.connect", () => {
       assert.equal(client.device(UAH_ID)?.name, "Renamed");
       assert.equal(firehose.length, 1);
       assert.equal(firehose[0]?.kind, "deviceChanged");
+    });
+
+    test("a ring off the stream is declined through the device that rang, naming the account connect's privilege check read", async () => {
+
+      const { agent, pool } = mockController();
+      const account = { id: "00000000-0000-4000-8000-0000000000a1", username: "Test Name 1" };
+
+      interceptLogin(pool);
+      pool.intercept({ method: "GET", path: CONTROLLER_PATH }).reply(200, controllerBody());
+      pool.intercept({ method: "GET", path: TOPOLOGY_PATH }).reply(200, topologyBody());
+      pool.intercept({ method: "GET", path: SELF_PATH }).reply(200, JSON.stringify({ ...account, "scopes": ["edit:access.device"] }));
+
+      const captured = await connectCapturing(agent);
+
+      await using client = captured.client;
+      const rings: AccessWireEvent[] = [];
+
+      client.on("packet", (event) => void rings.push(event));
+      captured.ws.emitMessage(JSON.stringify(findPacket((entry) => entry.event === "access.remote_view", "the historical ring specimen")));
+
+      const ring = expectAt(rings, 0, "the ring");
+
+      assert.equal(ring.kind, "doorbellRing");
+
+      const bodies: unknown[] = [];
+
+      pool.intercept({ method: "POST", path: "/proxy/access/api/v2/device/" + READER_ID + "/reply_remote" }).reply(200, (opts) => {
+
+        bodies.push(opts.body);
+
+        return JSON.stringify({ "code": 1, "codeS": "SUCCESS", "data": {}, "error": "", "msg": "success" });
+      });
+
+      // The account reaches the handle through the context the client built before the privilege check read it, so a value captured at construction would be empty.
+      await present(client.device(ring.id), "the device that rang").declineDoorbell(ring);
+
+      assert.deepEqual(bodies, [JSON.stringify({ "device_id": READER_ID, "request_id": ring.payload.request_id, "response": "denied", "user_id": account.id,
+        "user_name": account.username })]);
     });
 
     test("a throwing rawPacket listener is logged through the client's logger while the frame still reaches the store and the packet rail", async () => {

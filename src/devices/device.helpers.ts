@@ -78,7 +78,7 @@ export function deviceFixture(bootstrap: AccessBootstrapConfig): DeviceFixture {
    * change that broke the fallback would fail here rather than only in the routed suites.
    */
   const routing = new AccessRoutingService({ capabilities: { mode: "credential", official: false, override: "auto" }, log: silentLog(), official: null, store });
-  const ctx: AccessDeviceContext = { host: mock.host, log: silentLog(), routing, store, transport: mock.transport };
+  const ctx: AccessDeviceContext = { account: () => null, host: mock.host, log: silentLog(), routing, store, transport: mock.transport };
 
   return { captured: [], ctx, mock, registry: new AccessDeviceRegistry(ctx), store };
 }

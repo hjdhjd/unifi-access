@@ -73,6 +73,8 @@ for await (const event of client.events({ signal })) {
 }
 ```
 
+A ring is answered or declined through the handle of the device that rang, with the event itself as the argument: `await client.device(event.id)?.declineDoorbell(event)`.
+
 `client.rawPackets()` is the same stream before classification: every well-formed frame the controller sent, including the notifications the library does not model. It is the surface for exploring and capturing the wire protocol.
 
 To track a slice of state instead of the firehose, observe a selector. `client.state.observe(selector)` yields the selector's output only when it changes:
