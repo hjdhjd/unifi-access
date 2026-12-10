@@ -1,17 +1,17 @@
 /* Copyright(C) 2019-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * device-hub-commands.test.ts: Tests for the door commands a hub drives down the direct path - unlock, close, the lock rules, and the envelope every one of them
- * reads before resolving. Every command test asserts the wire shape through an intercepted request rather than through the projection's own return value, so what
- * is being checked is what the controller would actually receive.
+ * device-hub-commands.test.ts: Tests for the door commands a hub drives down the direct path - unlock, close, the lock rules and their read, and the envelope every
+ * one of them reads before resolving. Every command test asserts the wire shape through an intercepted request rather than through the projection's own return
+ * value, so what is being checked is what the controller would actually receive.
  */
 import { DOOR_HUB, DOOR_MINI, READER_ID, UAH_ID } from "../protocol/capture.helpers.ts";
 import { REFUSED, deviceFixture, intercept } from "./device.helpers.ts";
 import { describe, test } from "node:test";
+import { expectAt, present } from "homebridge-plugin-utils/testing";
 import { AccessProtocolError } from "../errors.ts";
 import { accessBootstrap2026Fixture } from "../protocol/topology.fixtures.ts";
 import assert from "node:assert/strict";
 import { lockRuleEndpoint } from "./endpoints.ts";
-import { present } from "homebridge-plugin-utils/testing";
 
 describe("the hub commands", () => {
 
@@ -359,6 +359,76 @@ describe("the hub commands", () => {
     assert.equal(fixture.captured.length, 0, "and nothing reached the direct transport, which is proven only for this device's own door");
   });
 
+  describe("the lock-rule read", () => {
+
+    // The direct record in the members the controller answers it with, synthetic in its values. Only the rule and its end reach the official shape.
+    const directRecord = (members: Record<string, unknown> = {}): string => JSON.stringify({ "code": 1, "codeS": "SUCCESS", "data": { "door_status": "lock",
+      "end_time_interval": 1755300000, "location_id": DOOR_HUB, "schedule_end_time": 0, "temp_lock_type": "", "type": "keep_unlock", "unlock_period": 0,
+      "unlock_period_start": 0, ...members }, "error": "", "msg": "success" });
+    const path = "/proxy/access/api/v2/device/" + UAH_ID + "/lock";
+
+    test("reads the device's own resource and answers in the official shape, the rule's end mapped onto ended_time", async () => {
+
+      const fixture = deviceFixture(accessBootstrap2026Fixture);
+
+      intercept(fixture, { body: directRecord(), method: "GET", path });
+
+      const rule = await present(fixture.registry.hub(UAH_ID), "the hub").lockRule();
+
+      // Exactly the official members, so a consumer reads one shape whichever path answered and none of the direct record's other members comes with it.
+      assert.deepEqual(rule, { "ended_time": 1755300000, "type": "keep_unlock" });
+      assert.equal(expectAt(fixture.captured, 0, "the read").method, "GET");
+      assert.equal(fixture.captured[0]?.path, path);
+      assert.equal(fixture.captured[0].body, undefined, "a read carries no body");
+    });
+
+    test("a record that does not carry the rule and its end in their types is a protocol error rather than a rule", async () => {
+
+      for(const members of [ { "type": 1 }, { "end_time_interval": "soon" }, { "end_time_interval": undefined } ]) {
+
+        const fixture = deviceFixture(accessBootstrap2026Fixture);
+
+        intercept(fixture, { body: directRecord(members), method: "GET", path });
+
+        // eslint-disable-next-line no-await-in-loop
+        await assert.rejects(async () => present(fixture.registry.hub(UAH_ID), "the hub").lockRule(), AccessProtocolError, JSON.stringify(members));
+      }
+
+      const missing = deviceFixture(accessBootstrap2026Fixture);
+
+      intercept(missing, { body: JSON.stringify({ "code": 1, "codeS": "SUCCESS", "data": null, "msg": "success" }), method: "GET", path });
+
+      await assert.rejects(async () => present(missing.registry.hub(UAH_ID), "the hub").lockRule(), AccessProtocolError, "a success carrying no record");
+    });
+
+    test("a refusal inside a 200 throws, falling back to the read's own sentence", async () => {
+
+      const fixture = deviceFixture(accessBootstrap2026Fixture);
+
+      intercept(fixture, { body: JSON.stringify({ "code": -3, "codeS": "CODE_SYSTEM_ERROR" }), method: "GET", path });
+
+      await assert.rejects(async () => present(fixture.registry.hub(UAH_ID), "the hub").lockRule(), {
+
+        code: "CODE_SYSTEM_ERROR",
+        message: "The UniFi Access controller refused the lock rule read.",
+        name: "AccessApiError"
+      });
+    });
+
+    test("refuses a read of another door on a client holding no official path", async () => {
+
+      const fixture = deviceFixture(accessBootstrap2026Fixture);
+
+      await assert.rejects(async () => present(fixture.registry.hub(UAH_ID), "the hub").lockRule({ doorId: DOOR_MINI }), {
+
+        message: /a lock rule read for door "Test Name 23"/,
+        name: "AccessCapabilityError"
+      });
+
+      assert.equal(fixture.captured.length, 0, "and the device-keyed resource, which answers for this device's own door, was never reached");
+    });
+  });
+
   test("each door command still fails loudly on a handle whose device has left the state, named target or not", async () => {
 
     /* Every verb reads the handle's own door before it does anything else, and that read is what asserts the record is still there. A caller naming a target must
@@ -369,11 +439,12 @@ describe("the hub commands", () => {
 
     fixture.store.dispatch({ eventName: "access.data.v2.device.delete", id: UAH_ID, kind: "deviceRemoved" });
 
-    const commands: { issue: () => Promise<void>; verb: string }[] = [
+    const commands: { issue: () => Promise<unknown>; verb: string }[] = [
       { issue: async (): Promise<void> => hub.unlock({ doorId: DOOR_MINI }), verb: "unlock" },
       { issue: async (): Promise<void> => hub.close({ doorId: DOOR_MINI }), verb: "close" },
       { issue: async (): Promise<void> => hub.stop({ doorId: DOOR_MINI }), verb: "stop" },
-      { issue: async (): Promise<void> => hub.setLockRule({ type: "reset" }, { doorId: DOOR_MINI }), verb: "setLockRule" }
+      { issue: async (): Promise<void> => hub.setLockRule({ type: "reset" }, { doorId: DOOR_MINI }), verb: "setLockRule" },
+      { issue: async (): Promise<unknown> => hub.lockRule({ doorId: DOOR_MINI }), verb: "lockRule" }
     ];
 
     for(const command of commands) {

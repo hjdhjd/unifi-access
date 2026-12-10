@@ -48,6 +48,7 @@ export interface FakeCalls {
   consumed: string[];
   credentialLoads: number;
   disposals: number;
+  lockRuleReads: { id: string; signal: AbortSignal | undefined }[];
   lockRules: { id: string; rule: AccessLockRule }[];
   official: { args: unknown[]; method: FakeOfficialMethod }[];
   opens: { api?: AccessApiOverride; credentials?: UfaCredentials; debug?: boolean; refreshIntervalMs?: number | false }[];
@@ -73,7 +74,7 @@ export interface FakeDoorSpec {
  * projection does once its record leaves controller state. `doorId` is the door the handle drives, defaulting to the handle's own id. `beforeRestart` and
  * `beforeUnlock` fire inside the command they name, which is how a test arranges for controller state to change while a command is in flight.
  * `accessMethodErrors` is what the access-method switch throws for each method it names, after the switch is recorded, standing in for the library's own
- * decline, abort, or failure on that method.
+ * decline, abort, or failure on that method. `lockRule` is what the handle's lock-rule read answers, the idle state unless a test says otherwise.
  */
 export interface FakeDeviceSpec {
 
@@ -83,6 +84,7 @@ export interface FakeDeviceSpec {
   config?: Record<string, unknown>;
   doorId?: string;
   id: string;
+  lockRule?: Record<string, unknown>;
   lockRuleError?: Error;
   name: string;
   present?: boolean;
@@ -148,8 +150,8 @@ export interface FakeClientSpec {
 
 function makeCalls(): FakeCalls {
 
-  return { accessMethods: [], closes: [], consumed: [], credentialLoads: 0, disposals: 0, lockRules: [], official: [], opens: [], restarts: [], unlocks: [],
-    updates: [] };
+  return { accessMethods: [], closes: [], consumed: [], credentialLoads: 0, disposals: 0, lockRuleReads: [], lockRules: [], official: [], opens: [], restarts: [],
+    unlocks: [], updates: [] };
 }
 
 // Build one fake device handle: a record, an identity, a name, the door it drives and that door's own record, and the commands a command module can issue against
@@ -211,6 +213,14 @@ function makeFakeDevice(calls: FakeCalls, spec: FakeDeviceSpec, doors: ReadonlyM
     get isTamperCapable(): boolean {
 
       return readTamperCapability(stateRecord());
+    },
+    lockRule: async (opts: { signal?: AbortSignal } = {}): Promise<Record<string, unknown>> => {
+
+      record();
+
+      calls.lockRuleReads.push({ id: spec.id, signal: opts.signal });
+
+      return Promise.resolve(spec.lockRule ?? { "ended_time": 0, "type": "" });
     },
     get name(): string {
 

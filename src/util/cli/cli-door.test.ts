@@ -629,46 +629,42 @@ describe("the door lock-rule command", () => {
     });
   });
 
-  test("the read renders the official rule for the resolved door", async () => {
+  test("the read renders the rule the resolved door's hub reads", async () => {
 
+    const lockRule = { "ended_time": 1755300000, "type": "keep_unlock" };
     const { calls, client } = makeFakeClient({ ...HUB_SPEC, capabilities: { mode: "dual", official: true, override: "auto" },
-      official: { lockRule: { "ended_time": 1755300000, "type": "keep_unlock" } } });
+      devices: [ { doorId: "door-1", id: "hub-1", lockRule, name: "Acme Name 6" }, ...HUB_SPEC.devices.slice(1) ], official: {} });
     const { ctx, lines } = makeCommandContext({ args: [ "lock-rule", "Acme Name 13", "--json" ], calls, client });
 
     await door.run(ctx);
 
-    // The read resolves the door through the hub's own doorId, then asks the official surface - the one channel that can answer.
-    assert.deepEqual(calls.official.filter((call) => call.method === "spaces.fetchLockRule").map((call) => call.args[0]), ["door-1"]);
-    assert.equal(rendered(lines)[0], JSON.stringify({ "ended_time": 1755300000, "type": "keep_unlock" }));
+    // The read reaches the hub driving the door, whose routing decides the path, rather than reaching around it to the facade.
+    assert.deepEqual(calls.lockRuleReads, [{ id: "hub-1", signal: ctx.signal }]);
+    assert.deepEqual(calls.official, []);
+    assert.equal(rendered(lines)[0], JSON.stringify(lockRule));
   });
 
-  test("the read refuses a credential-only identity, naming the official API", async () => {
+  test("the read answers a credential-only identity through the hub rather than refusing it", async () => {
 
     const { calls, client } = makeFakeClient(HUB_SPEC);
-    const { ctx } = makeCommandContext({ args: [ "lock-rule", "Acme Name 13" ], calls, client, credentials: CREDENTIALS_PAIR });
+    const { ctx, lines } = makeCommandContext({ args: [ "lock-rule", "Acme Name 13", "--json" ], calls, client, credentials: CREDENTIALS_PAIR });
 
-    await assert.rejects(async () => door.run(ctx), (error: unknown) => {
+    await door.run(ctx);
 
-      assert.ok(error instanceof CliError);
-      assert.match(error.message, /lock-rule read/);
-      assert.match(error.message, /official API/);
-
-      return true;
-    });
-
-    assert.equal(calls.opens.length, 0);
-    assert.equal(calls.credentialLoads, 1);
+    assert.equal(calls.opens.length, 1);
+    assert.deepEqual(calls.lockRuleReads, [{ id: "hub-1", signal: ctx.signal }]);
+    assert.equal(rendered(lines)[0], JSON.stringify({ "ended_time": 0, "type": "" }));
   });
 
-  test("the read refuses a direct-only override as a usage error, before anything connects", async () => {
+  test("the read honors a direct-only override by handing it to the opener and reading through the hub", async () => {
 
     const { calls, client } = makeFakeClient(HUB_SPEC);
     const { ctx } = makeCommandContext({ args: [ "lock-rule", "Acme Name 13", "--api", "direct-only" ], calls, client });
 
-    await assert.rejects(async () => door.run(ctx), { exitCode: 2, name: "CliError" });
+    await door.run(ctx);
 
-    assert.equal(calls.opens.length, 0);
-    assert.equal(calls.credentialLoads, 1);
+    assert.equal(calls.opens[0]?.api, "direct-only");
+    assert.deepEqual(calls.lockRuleReads, [{ id: "hub-1", signal: ctx.signal }]);
   });
 
   test("each kebab verb maps onto its wire spelling through the hub", async () => {
@@ -845,7 +841,7 @@ describe("the door capture scrub", () => {
   test("the lock-rule read is scrubbed while the rule vocabulary survives", async () => {
 
     const lockRule = { "actor_name": "Dr. Jane Smith", "ended_time": 1755300000, "type": "keep_unlock" };
-    const spec = { ...OFFICIAL_SPEC, official: { lockRule } };
+    const spec = { ...OFFICIAL_SPEC, devices: [ { doorId: "door-1", id: "hub-1", lockRule, name: "Acme Name 6" }, ...HUB_SPEC.devices.slice(1) ], official: {} };
 
     const plain = makeFakeClient(spec);
     const plainRun = makeCommandContext({ args: [ "lock-rule", "Acme Name 13", "--json" ], calls: plain.calls, client: plain.client });

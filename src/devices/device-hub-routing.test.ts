@@ -1,12 +1,13 @@
 /* Copyright(C) 2019-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * device-hub-routing.test.ts: Tests for the same door commands under the routing decision - which path each one takes, what it sends once the decision is made,
- * which commands a client held to one API refuses outright, and how a caller's abort signal reaches the official call - and for the access-method write beside
- * them, official first with its read-back. Every command test asserts the wire shape through an intercepted request rather than through the projection's own
- * return value, so what is being checked is what the controller would actually receive.
+ * device-hub-routing.test.ts: Tests for the same door commands and the lock-rule read under the routing decision - which path each one takes, what it sends once
+ * the decision is made, which commands a client held to one API refuses outright, and how a caller's abort signal reaches the official call - and for the
+ * access-method write beside them, official first with its read-back. Every command test asserts the wire shape through an intercepted request rather than
+ * through the projection's own return value, so what is being checked is what the controller would actually receive.
  */
 import { AccessApiError, AccessCapabilityError, AccessDeclinedError } from "../errors.ts";
 import type { AccessOfficialAccessMethods, AccessOfficialDeviceSettings, AccessOfficialDeviceSettingsUpdate } from "../official/devices.ts";
+import type { AccessOfficialDoorUnlockOptions, AccessOfficialLockRule } from "../official/spaces.ts";
 import { DOORBELL_ID, DOOR_HUB, DOOR_MINI, UAH_ID } from "../protocol/capture.helpers.ts";
 import { cameraBootstrap, deviceFixture, intercept } from "./device.helpers.ts";
 import { describe, test } from "node:test";
@@ -17,7 +18,6 @@ import type { AccessBootstrapConfig } from "../types/index.ts";
 import { AccessDeviceRegistry } from "./registry.ts";
 import type { AccessMethod } from "../protocol/vocabulary.ts";
 import type { AccessOfficialCallOptions } from "../official/dispatch.ts";
-import type { AccessOfficialDoorUnlockOptions } from "../official/spaces.ts";
 import { AccessRoutingService } from "../client/routing.ts";
 import { accessBootstrap2026Fixture } from "../protocol/topology.fixtures.ts";
 import assert from "node:assert/strict";
@@ -32,13 +32,17 @@ describe("the hub commands under routing", () => {
    */
   interface RoutedOfficialCalls {
 
+    lockRuleReads: { call: AccessOfficialCallOptions | undefined; id: string }[];
     lockRules: { call: AccessOfficialCallOptions | undefined; id: string; rule: unknown }[];
     settingsReads: string[];
     settingsWrites: { id: string; opts: AccessOfficialDeviceSettingsUpdate }[];
     unlocks: { call: AccessOfficialCallOptions | undefined; id: string; opts: AccessOfficialDoorUnlockOptions | undefined }[];
   }
 
-  const officialCalls = (): RoutedOfficialCalls => ({ lockRules: [], settingsReads: [], settingsWrites: [], unlocks: [] });
+  const officialCalls = (): RoutedOfficialCalls => ({ lockRuleReads: [], lockRules: [], settingsReads: [], settingsWrites: [], unlocks: [] });
+
+  // What the official lock-rule read answers in this fixture: a rule in force, so a read that took the other path cannot satisfy an assertion on it by accident.
+  const OFFICIAL_RULE: AccessOfficialLockRule = { "ended_time": 1755300000, "type": "keep_lock" };
 
   // A device listing every official key the vocabulary's methods span, each switched on.
   const EVERY_METHOD_ON: AccessOfficialAccessMethods = { "bt_button": { enabled: "yes" }, "bt_tap": { enabled: "yes" }, face: { enabled: "yes" },
@@ -85,6 +89,17 @@ describe("the hub commands under routing", () => {
         },
         spaces: {
 
+          fetchLockRule: async (id: string, call?: AccessOfficialCallOptions): Promise<AccessOfficialLockRule> => {
+
+            if(options.refuse !== undefined) {
+
+              throw options.refuse();
+            }
+
+            calls.lockRuleReads.push({ call, id });
+
+            return OFFICIAL_RULE;
+          },
           setLockRule: async (id: string, rule: unknown, call?: AccessOfficialCallOptions): Promise<void> => {
 
             if(options.refuse !== undefined) {
@@ -352,6 +367,56 @@ describe("the hub commands under routing", () => {
     assert.deepEqual(fixture.official.lockRules,
       [ { call: {}, id: DOOR_MINI, rule: { interval: 2, type: "custom" } }, { call: {}, id: DOOR_MINI, rule: { type: "lock_early" } } ]);
     assert.equal(fixture.captured.length, 0, "and the device-keyed direct resource was never reached");
+  });
+
+  describe("the lock-rule read", () => {
+
+    test("reads the rule on the official path, addressed by door, and answers with what that path read", async () => {
+
+      const fixture = routedFixture();
+      const hub = present(fixture.registry.hub(UAH_ID), "the hub");
+
+      assert.deepEqual(await hub.lockRule(), OFFICIAL_RULE);
+      assert.deepEqual(await hub.lockRule({ doorId: DOOR_MINI }), OFFICIAL_RULE);
+
+      assert.deepEqual(fixture.official.lockRuleReads, [ { call: {}, id: DOOR_HUB }, { call: {}, id: DOOR_MINI } ]);
+      assert.equal(fixture.captured.length, 0, "nothing went out on the direct path");
+    });
+
+    test("falls back to the device's own resource when the official path refuses the device", async () => {
+
+      const fixture = routedFixture({ refuse: () => new AccessApiError("too old", { code: "CODE_DEVICE_API_NOT_SUPPORTED" }) });
+
+      intercept(fixture, { body: JSON.stringify({ "code": 1, "codeS": "SUCCESS", "data": { "end_time_interval": 0, "type": "" }, "msg": "success" }), method: "GET",
+        path: "/proxy/access/api/v2/device/" + UAH_ID + "/lock" });
+
+      assert.deepEqual(await present(fixture.registry.hub(UAH_ID), "the hub").lockRule(), { "ended_time": 0, "type": "" });
+      assert.deepEqual(fixture.official.lockRuleReads, [], "the official attempt was refused rather than recorded");
+      assert.equal(expectAt(fixture.captured, 0, "the direct read").path, "/proxy/access/api/v2/device/" + UAH_ID + "/lock");
+    });
+
+    test("reads through the device's own resource alone on a client held to the direct API", async () => {
+
+      const fixture = routedFixture({ override: "direct-only" });
+
+      intercept(fixture, { body: JSON.stringify({ "code": 1, "codeS": "SUCCESS", "data": { "end_time_interval": 0, "type": "" }, "msg": "success" }), method: "GET",
+        path: "/proxy/access/api/v2/device/" + UAH_ID + "/lock" });
+
+      await present(fixture.registry.hub(UAH_ID), "the hub").lockRule();
+
+      assert.deepEqual(fixture.official.lockRuleReads, [], "a client held to the direct API never reaches for the official one");
+      assert.equal(fixture.captured.length, 1);
+    });
+
+    test("threads the caller's signal through the official read", async () => {
+
+      const fixture = routedFixture();
+      const controller = new AbortController();
+
+      await present(fixture.registry.hub(UAH_ID), "the hub").lockRule({ signal: controller.signal });
+
+      assert.equal(fixture.official.lockRuleReads[0]?.call?.signal, controller.signal, "and the official call holds the caller's own signal");
+    });
   });
 
   describe("the access-method write", () => {

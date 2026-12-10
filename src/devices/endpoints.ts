@@ -99,6 +99,22 @@ export function lockRuleEndpoint(host: string, id: string, locationId: string): 
 }
 
 /**
+ * The endpoint that reads the lock rule in force on a device's door - the read beside {@link lockRuleEndpoint}'s write. It is keyed by the device as that resource is,
+ * and it answers for the door the device resolves for itself.
+ *
+ * @param host - The controller's URL authority: the address without a scheme, an IPv6 literal bracketed and any port kept.
+ * @param id   - The device's `unique_id`.
+ *
+ * @returns The fully-qualified endpoint URL.
+ *
+ * @category Devices
+ */
+export function deviceLockEndpoint(host: string, id: string): string {
+
+  return deviceEndpoint(host, id) + "/lock";
+}
+
+/**
  * The endpoint that unlocks a door, or closes one that is held open.
  *
  * The resource is the door rather than the hardware driving it, which is what lets one multi-door hub address each of its doors independently - the device endpoint

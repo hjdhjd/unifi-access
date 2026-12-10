@@ -1,20 +1,26 @@
 /* Copyright(C) 2019-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * hub.ts: The hub projection - the door commands a hub-capable device drives, and the door state it reports.
+ * hub.ts: The hub projection - the door commands a hub-capable device drives, the lock rule it reads, and the door state it reports.
  */
-import type { AccessOfficialDoorEntryMethod, AccessOfficialDoorUnlockActor, AccessOfficialLockRuleSet } from "../official/spaces.ts";
+import type { AccessOfficialDoorEntryMethod, AccessOfficialDoorUnlockActor, AccessOfficialLockRule, AccessOfficialLockRuleSet } from "../official/spaces.ts";
 import type { AccessTerminalInput, AccessTerminalInputFacts } from "../protocol/terminal-inputs.ts";
-import { locationUnlockEndpoint, lockRuleEndpoint } from "./endpoints.ts";
+import { deviceLockEndpoint, locationUnlockEndpoint, lockRuleEndpoint } from "./endpoints.ts";
 import { portBindings as readPortBindings, terminalInput as readTerminalInput, selectDoorStates } from "../state/selectors.ts";
 import { AccessDevice } from "./device.ts";
 import type { AccessDoorStateEntry } from "../types/index.ts";
 import type { AccessPortBinding } from "../protocol/port-bindings.ts";
+import { AccessProtocolError } from "../errors.ts";
 import type { AccessStateDoor } from "../protocol/reducer.ts";
 import { firstPortBinding } from "../protocol/port-bindings.ts";
+import { isPlainObject } from "../protocol/plain-object.ts";
+import { readResultEnvelope } from "../protocol/envelope.ts";
 
 // The sentence a refused door command falls back to when the controller sent no message of its own. The door commands share it because they share the reading that
 // raises it, so a refusal without the controller's own words reads the same whichever one drew it.
 const DOOR_COMMAND_REFUSED = "The UniFi Access controller refused the door command.";
+
+// The sentence a refused lock-rule read falls back to when the controller sent no message of its own, naming the read rather than a command.
+const LOCK_RULE_READ_REFUSED = "The UniFi Access controller refused the lock rule read.";
 
 // The lock rules the Access application's own endpoint can express. The rest of the vocabulary is reachable only through the official API, so a rule outside this
 // set has no direct-path fallback to offer the routing decision.
@@ -284,6 +290,39 @@ export class AccessHub extends AccessDevice {
   }
 
   /**
+   * Read the lock rule in force on the door this hub drives.
+   *
+   * **Which API carries this depends on the client.** The read routes as {@link AccessHub.setLockRule} does: the official path where one is available, and the
+   * Access application's own endpoint otherwise, which is what answers a client holding credentials alone. Both answer in the official shape, so a caller reads
+   * one shape whichever path answered.
+   *
+   * **A read can name the door it asks about.** `doorId` defaults to this handle's own door, and a read naming any other door takes the official path alone,
+   * because the direct resource is keyed by the device and answers for the door that device resolves for itself. A client with no working official path refuses
+   * such a read rather than answering with another door's rule.
+   *
+   * @param opts - Which door's rule to read, and an optional abort signal.
+   *
+   * @returns The rule in force, in the official shape.
+   *
+   * @throws {@link AccessCapabilityError} when no available path can carry the read, {@link AccessApiError} when the controller refuses it in its own vocabulary,
+   *   {@link AccessProtocolError} when the direct path answers with something that is not a lock rule, the classified `FatalError` on a non-2xx, or a
+   *   transport-level `AccessError` on failure.
+   */
+  async lockRule(opts: { doorId?: string; signal?: AbortSignal } = {}): Promise<AccessOfficialLockRule> {
+
+    const ownDoor = this.doorId;
+    const doorId = opts.doorId ?? ownDoor;
+
+    return this.ctx.routing.routedLockRule({
+
+      deviceId: this.id,
+      ...((doorId === ownDoor) && { direct: async (): Promise<AccessOfficialLockRule> => this.#directLockRule(opts) }),
+      doorId,
+      ...((opts.signal !== undefined) && { signal: opts.signal })
+    });
+  }
+
+  /**
    * The door this handle acts on - the identity its commands address and its {@link AccessHub.doorState} reads: the door bound to the hub's port when the record
    * carries that binding, and the device's own location otherwise.
    *
@@ -317,4 +356,21 @@ export class AccessHub extends AccessDevice {
     this.requireDomainSuccess(response, DOOR_COMMAND_REFUSED);
   }
 
+  /* The lock-rule read as the Access application's own endpoint answers it, mapped into the official shape. The direct record names the rule's end
+   * `end_time_interval`, and the controller's own backend tags that field `open:"ended_time"` - the name the official API publishes the same value under - so the
+   * mapping is the controller's own projection rather than one this library invented. Only the members both shapes carry are read, each through a guard, so a
+   * record that does not carry them as their types is a protocol error rather than a rule with a member invented.
+   */
+  async #directLockRule(opts: { signal?: AbortSignal }): Promise<AccessOfficialLockRule> {
+
+    const response = await this.dispatch(deviceLockEndpoint(this.ctx.host, this.id), { method: "GET", ...((opts.signal !== undefined) && { signal: opts.signal }) });
+    const rule = readResultEnvelope(response.json<unknown>(), LOCK_RULE_READ_REFUSED).data;
+
+    if(!isPlainObject(rule) || (typeof rule["type"] !== "string") || (typeof rule["end_time_interval"] !== "number")) {
+
+      throw new AccessProtocolError("The UniFi Access controller answered the lock rule read with a document that is not a lock rule.");
+    }
+
+    return { "ended_time": rule["end_time_interval"], "type": rule["type"] };
+  }
 }

@@ -8,6 +8,7 @@ import { AccessAbortedError, AccessApiError, AccessAuthError, AccessAuthorizatio
   AccessRequestError, AccessThrottledError, AccessTimeoutError, formatErrorChain } from "../errors.ts";
 import type { AccessCapabilities, AccessOfficialRoutingSurface } from "./routing.ts";
 import type { AccessOfficialAccessMethods, AccessOfficialDeviceSettings, AccessOfficialDeviceSettingsUpdate } from "../official/devices.ts";
+import type { AccessOfficialDoorUnlockOptions, AccessOfficialLockRule } from "../official/spaces.ts";
 import type { CapturingLog, TestLogEntry } from "homebridge-plugin-utils/testing";
 import { DOOR_HUB, DOOR_MINI, MINI_ID, UAH_ID } from "../protocol/capture.helpers.ts";
 import { HOST, officialPath } from "../official/domain.helpers.ts";
@@ -16,7 +17,6 @@ import { describe, test } from "node:test";
 import { officialEndpoint, officialHost } from "../official/endpoints.ts";
 import type { AccessLogging } from "../logging.ts";
 import type { AccessOfficialCallOptions } from "../official/dispatch.ts";
-import type { AccessOfficialDoorUnlockOptions } from "../official/spaces.ts";
 import { AccessRoutingService } from "./routing.ts";
 import { OfficialDispatch } from "../official/dispatch.ts";
 import { StateStore } from "../state/store.ts";
@@ -40,6 +40,7 @@ const IDENTITY_REFUSAL_CODES = [ "CODE_ACCESS_TOKEN_INVALID", "CODE_AUTH_FAILED"
 interface RecordedCalls {
 
   direct: string[];
+  lockRuleReads: { call: AccessOfficialCallOptions | undefined; id: string }[];
   lockRules: { call: AccessOfficialCallOptions | undefined; id: string; rule: unknown }[];
   settingsReads: { call: AccessOfficialCallOptions | undefined; id: string }[];
   settingsWrites: { call: AccessOfficialCallOptions | undefined; id: string; opts: AccessOfficialDeviceSettingsUpdate }[];
@@ -47,8 +48,11 @@ interface RecordedCalls {
 }
 
 // What the official surface is being asked to do, which is what lets a refusal be scoped to one command - the granularity the floor memo files its verdicts at.
-type OfficialAttempt = { method: "fetchSettings" } | { method: "setLockRule"; rule: unknown } | { method: "unlock"; opts: AccessOfficialDoorUnlockOptions | undefined } |
-  { method: "updateSettings"; opts: AccessOfficialDeviceSettingsUpdate };
+type OfficialAttempt = { method: "fetchLockRule" } | { method: "fetchSettings" } | { method: "setLockRule"; rule: unknown } |
+  { method: "unlock"; opts: AccessOfficialDoorUnlockOptions | undefined } | { method: "updateSettings"; opts: AccessOfficialDeviceSettingsUpdate };
+
+// What the official lock-rule read answers: a rule in force, so a read that took the other path cannot satisfy an assertion on it by accident.
+const OFFICIAL_RULE: AccessOfficialLockRule = { "ended_time": 1755300000, "type": "keep_lock" };
 
 // The official keys every access method spans, each switched off: a device listing every method the vocabulary names, which is the default the fake controller holds.
 const EVERY_METHOD_OFF: AccessOfficialAccessMethods = { "bt_button": { enabled: "no" }, "bt_tap": { enabled: "no" }, face: { enabled: "no" }, nfc: { enabled: "no" },
@@ -114,6 +118,14 @@ function officialSurface(calls: RecordedCalls, refuse?: (attempt: OfficialAttemp
     },
     spaces: {
 
+      fetchLockRule: async (id: string, call?: AccessOfficialCallOptions): Promise<AccessOfficialLockRule> => {
+
+        attempt({ method: "fetchLockRule" });
+
+        calls.lockRuleReads.push({ call, id });
+
+        return OFFICIAL_RULE;
+      },
       setLockRule: async (id: string, rule: unknown, call?: AccessOfficialCallOptions): Promise<void> => {
 
         attempt({ method: "setLockRule", rule });
@@ -151,7 +163,7 @@ function makeService(options: { calls: RecordedCalls; capabilities?: Partial<Acc
   return { service, store };
 }
 
-const newCalls = (): RecordedCalls => ({ direct: [], lockRules: [], settingsReads: [], settingsWrites: [], unlocks: [] });
+const newCalls = (): RecordedCalls => ({ direct: [], lockRuleReads: [], lockRules: [], settingsReads: [], settingsWrites: [], unlocks: [] });
 const direct = (calls: RecordedCalls, label: string) => async (): Promise<void> => void calls.direct.push(label);
 const warnings = (log: CapturingLog): TestLogEntry[] => log.entries.filter((entry) => (entry.level === "warn"));
 
@@ -256,6 +268,81 @@ describe("the routing decision", () => {
 
       message: /the lock_early lock rule for door "Test Name 11"/,
       name: "AccessCapabilityError"
+    });
+  });
+
+  describe("the lock-rule read", () => {
+
+    // A direct read answering a rule of its own, so the assertions can tell which half answered.
+    const DIRECT_RULE = { "ended_time": 0, "type": "" };
+    const directRead = (calls: RecordedCalls) => async (): Promise<typeof DIRECT_RULE> => {
+
+      calls.direct.push("read");
+
+      return DIRECT_RULE;
+    };
+
+    test("reads on the official path where one serves and on the direct half otherwise, answering with what the path that carried it read", async () => {
+
+      const calls = newCalls();
+      const { service } = makeService({ calls });
+
+      assert.deepEqual(await service.routedLockRule({ deviceId: UAH_ID, direct: directRead(calls), doorId: DOOR_HUB }), OFFICIAL_RULE);
+      assert.deepEqual(calls.lockRuleReads, [{ call: {}, id: DOOR_HUB }]);
+      assert.deepEqual(calls.direct, [], "the direct half was not taken");
+
+      const credentialCalls = newCalls();
+      const credential = makeService({ calls: credentialCalls, capabilities: { mode: "credential", official: false }, official: false });
+
+      assert.deepEqual(await credential.service.routedLockRule({ deviceId: UAH_ID, direct: directRead(credentialCalls), doorId: DOOR_HUB }), DIRECT_RULE);
+      assert.deepEqual(credentialCalls.direct, ["read"]);
+    });
+
+    test("refuses a read with no direct half on a client with no official path, naming the read and the door", async () => {
+
+      const calls = newCalls();
+      const { service } = makeService({ calls, capabilities: { mode: "credential", official: false }, official: false });
+
+      await assert.rejects(async () => service.routedLockRule({ deviceId: UAH_ID, doorId: DOOR_HUB }), {
+
+        message: /cannot carry a lock rule read for door "Test Name 11"/,
+        name: "AccessCapabilityError"
+      });
+    });
+
+    test("files a firmware floor the read meets under the read alone, so the write keeps its official path, and the other way round", async () => {
+
+      // The read is refused for the device, takes its direct half, and leaves the rule write - which has no direct half here - its official path on that device.
+      const readRefused = newCalls();
+      const fromRead = makeService({ calls: readRefused,
+        refuse: (attempt) => ((attempt.method === "fetchLockRule") ? new AccessApiError("too old", { code: "CODE_DEVICE_API_NOT_SUPPORTED" }) : undefined) });
+
+      assert.deepEqual(await fromRead.service.routedLockRule({ deviceId: UAH_ID, direct: directRead(readRefused), doorId: DOOR_HUB }), DIRECT_RULE);
+
+      await fromRead.service.routedSetLockRule({ deviceId: UAH_ID, doorId: DOOR_HUB, rule: { type: "lock_early" } });
+
+      assert.deepEqual(readRefused.lockRules, [{ call: {}, id: DOOR_HUB, rule: { type: "lock_early" } }], "the write still reached the official path");
+
+      // The write is refused for the device, and the read on that same device still reaches the official path rather than meeting the write's verdict.
+      const ruleRefused = newCalls();
+      const fromRule = makeService({ calls: ruleRefused,
+        refuse: (attempt) => ((attempt.method === "setLockRule") ? new AccessApiError("too old", { code: "CODE_DEVICE_API_NOT_SUPPORTED" }) : undefined) });
+
+      await fromRule.service.routedSetLockRule({ deviceId: UAH_ID, direct: direct(ruleRefused, "reset"), doorId: DOOR_HUB, rule: { type: "reset" } });
+
+      assert.deepEqual(await fromRule.service.routedLockRule({ deviceId: UAH_ID, direct: directRead(ruleRefused), doorId: DOOR_HUB }), OFFICIAL_RULE);
+      assert.deepEqual(ruleRefused.direct, ["reset"], "only the refused write took its direct half");
+    });
+
+    test("hands the caller's signal to the official read as its call options", async () => {
+
+      const calls = newCalls();
+      const { service } = makeService({ calls });
+      const controller = new AbortController();
+
+      await service.routedLockRule({ deviceId: UAH_ID, doorId: DOOR_HUB, signal: controller.signal });
+
+      assert.equal(calls.lockRuleReads[0]?.call?.signal, controller.signal, "and the signal is the caller's own");
     });
   });
 

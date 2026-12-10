@@ -24,7 +24,7 @@ import { ACCESS_METHOD_KEYS, accessMethodValue } from "../protocol/vocabulary.ts
 import { AccessAbortedError, AccessApiError, AccessCapabilityError, AccessDeclinedError, formatErrorChain, isIdentityRefusal,
   isPrivilegeRefusal } from "../errors.ts";
 import type { AccessOfficialAccessMethodsUpdate, AccessOfficialDeviceSettings, AccessOfficialDeviceSettingsUpdate } from "../official/devices.ts";
-import type { AccessOfficialDoorEntryMethod, AccessOfficialDoorUnlockActor, AccessOfficialDoorUnlockOptions,
+import type { AccessOfficialDoorEntryMethod, AccessOfficialDoorUnlockActor, AccessOfficialDoorUnlockOptions, AccessOfficialLockRule,
   AccessOfficialLockRuleSet } from "../official/spaces.ts";
 import type { AccessLogging } from "../logging.ts";
 import type { AccessMethod } from "../protocol/vocabulary.ts";
@@ -173,7 +173,7 @@ export interface AccessCapabilities {
  *
  * The tier receives this rather than the official facade for the same reason it receives a read-only slice of the store: what it cannot reach, it cannot misuse.
  * A projection that held the facade could issue an official call outside the routing decision, and a projection that held the routing service could write to the
- * verdicts it keeps. This exposes the commands that route and nothing else.
+ * verdicts it keeps. This exposes the commands and reads that route and nothing else.
  *
  * Each request carries its own direct-path expression as a callback, because the direct wire shape belongs to the devices tier that owns it - the service decides
  * WHICH path a command takes and never learns what the direct one puts on the wire.
@@ -185,6 +185,7 @@ export interface AccessRoutingView {
   routedAccessMethod(request: AccessRoutedAccessMethodRequest): Promise<void>;
   routedClose(request: AccessRoutedCloseRequest): Promise<void>;
   routedDirect(request: AccessRoutedDirectRequest): Promise<void>;
+  routedLockRule(request: AccessRoutedLockRuleReadRequest): Promise<AccessOfficialLockRule>;
   routedSetLockRule(request: AccessRoutedLockRuleRequest): Promise<void>;
   routedStop(request: AccessRoutedStopRequest): Promise<void>;
   routedUnlock(request: AccessRoutedUnlockRequest): Promise<void>;
@@ -292,8 +293,25 @@ export interface AccessRoutedLockRuleRequest {
 }
 
 /**
- * The official surface the routing decision reaches: the door commands it can route onto, the device settings write and read an access-method write takes, and
- * nothing else.
+ * One routed lock-rule read: the door whose rule is asked for, the device that drives that door, and the direct-path read when the door has one.
+ *
+ * `direct` is optional for the reason a lock rule's is: the direct resource is keyed by the device and answers for the door that device resolves for itself, so a
+ * read of any other door supplies none. It answers in the official shape, mapped by the devices tier that owns the direct wire, so the caller reads one shape
+ * whichever path answered.
+ *
+ * @category Client
+ */
+export interface AccessRoutedLockRuleReadRequest {
+
+  deviceId: string;
+  direct?: () => Promise<AccessOfficialLockRule>;
+  doorId: string;
+  signal?: AbortSignal;
+}
+
+/**
+ * The official surface the routing decision reaches: the door commands it can route onto, the lock-rule read beside them, the device settings write and read an
+ * access-method write takes, and nothing else.
  *
  * Declared structurally rather than as the facade itself, on the same reasoning as every other narrow dependency in this library. The service cannot reach an
  * official endpoint it was not given a name for, so the type is what bounds what routing can do rather than a convention a reviewer has to check. The real facade
@@ -310,6 +328,7 @@ export interface AccessOfficialRoutingSurface {
   };
   readonly spaces: {
 
+    fetchLockRule(id: string, call?: AccessOfficialCallOptions): Promise<AccessOfficialLockRule>;
     setLockRule(id: string, rule: AccessOfficialLockRuleSet, call?: AccessOfficialCallOptions): Promise<void>;
     unlock(id: string, opts?: AccessOfficialDoorUnlockOptions, call?: AccessOfficialCallOptions): Promise<void>;
   };
@@ -330,7 +349,7 @@ export interface AccessRoutingServiceOptions {
 /* Which command a routing decision carries, as the floor memo files it. The memo remembers a refusal against the command as well as the device, so this is the
  * name a recorded refusal is filed under.
  */
-type RoutedCommandKind = "accessMethod" | "close" | "lockRule" | "stop" | "unlock";
+type RoutedCommandKind = "accessMethod" | "close" | "lockRule" | "lockRuleRead" | "stop" | "unlock";
 
 /* The commands an official failure other than a verdict still sends on to their direct half, because issuing one a second time leaves the device as issuing it
  * once would. Switching an access method sets a state rather than performing an act, so a write the official path may or may not have applied is safe to make
@@ -575,6 +594,55 @@ export class AccessRoutingService implements AccessRoutingView {
         { ...((request.signal !== undefined) && { signal: request.signal }) })),
       operation: "the " + request.rule.type + " lock rule"
     });
+  }
+
+  /**
+   * Read the lock rule in force on a door on whichever path can carry the read.
+   *
+   * The read routes as the rule it reads is written: the official path where one is available, and the direct path otherwise. It does so under a kind of its own,
+   * so a firmware floor the read meets is remembered against the read alone and never closes the official path to the write.
+   *
+   * @param request - The door, the device driving it, and the direct-path read when the door has one.
+   *
+   * @returns The rule in force, in the official shape whichever path answered.
+   *
+   * @throws {@link AccessCapabilityError} when no available path can carry the read.
+   */
+  async routedLockRule(request: AccessRoutedLockRuleReadRequest): Promise<AccessOfficialLockRule> {
+
+    /* Where the rule is caught. The routing decision resolves with nothing whichever half it took, so the half that answers writes the rule onto this holder. It is a
+     * holder rather than a bare binding because the routed call is what fills it: a property read is not narrowed across that call, which is exactly the truth of
+     * the situation, where a binding the compiler could see assigned nowhere else would read as permanently empty.
+     */
+    const read: { rule?: AccessOfficialLockRule } = {};
+    const direct = request.direct;
+
+    await this.#route({
+
+      deviceId: request.deviceId,
+      ...((direct !== undefined) && { direct: async (): Promise<void> => {
+
+        read.rule = await direct();
+      } }),
+      doorId: request.doorId,
+      kind: "lockRuleRead",
+      official: async (official: AccessOfficialRoutingSurface): Promise<RoutedOfficialAnswer> => {
+
+        read.rule = await official.spaces.fetchLockRule(request.doorId, { ...((request.signal !== undefined) && { signal: request.signal }) });
+
+        return "carried";
+      },
+      operation: "a lock rule read"
+    });
+
+    // The routed call resolves only after the half it took answered, so the rule is always here by the time this reads it. Reaching this throw would be a caller
+    // that got past routing without either half running, the class of defect the reducer's exhaustiveness guard turns loud.
+    if(read.rule === undefined) {
+
+      throw new TypeError("A routed lock rule read resolved without the rule, which the routing decision excludes.");
+    }
+
+    return read.rule;
   }
 
   /**
@@ -886,7 +954,7 @@ export class AccessRoutingService implements AccessRoutingView {
          *
          * The door arm needs no operation to know it speaks for a door command. A closure of door commands arises only where the direct path serves, and there every
          * device command and every command the direct path alone carries takes its direct half, so the only command that reaches this under it is a door command the
-         * direct path cannot express: an attributed or entry-direction unlock, a stop, or a lock rule only the official API carries.
+         * direct path cannot express: an attributed or entry-direction unlock, a stop, or a lock rule write or read only the official API carries.
          */
         if(this.#reach === "every") {
 

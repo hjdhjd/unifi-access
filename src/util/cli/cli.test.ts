@@ -645,16 +645,16 @@ describe("the surface gates", () => {
 
   test("the official arm refuses a credential-only identity and honors a direct-only pin as a usage error", () => {
 
-    assert.throws(() => requireSurface(CREDENTIALS_PAIR, "official", "lock-rule read"), (error: unknown) => {
+    assert.throws(() => requireSurface(CREDENTIALS_PAIR, "official", "emergency command"), (error: unknown) => {
 
       assert.ok(error instanceof CliError);
-      assert.ok(error.message.includes("lock-rule read"));
+      assert.ok(error.message.includes("emergency command"));
       assert.ok(error.message.includes("official API"));
 
       return true;
     });
 
-    assert.throws(() => requireSurface(CREDENTIALS_TOKEN, "official", "lock-rule read", "direct-only"), (error: unknown) => {
+    assert.throws(() => requireSurface(CREDENTIALS_TOKEN, "official", "emergency command", "direct-only"), (error: unknown) => {
 
       assert.ok(error instanceof CliError);
       assert.equal(error.exitCode, 2);
@@ -663,8 +663,8 @@ describe("the surface gates", () => {
       return true;
     });
 
-    assert.doesNotThrow(() => requireSurface(CREDENTIALS_TOKEN, "official", "lock-rule read"));
-    assert.doesNotThrow(() => requireSurface(CREDENTIALS_TOKEN, "official", "lock-rule read", "official-only"));
+    assert.doesNotThrow(() => requireSurface(CREDENTIALS_TOKEN, "official", "emergency command"));
+    assert.doesNotThrow(() => requireSurface(CREDENTIALS_TOKEN, "official", "emergency command", "official-only"));
   });
 
   test("the post-connect gate honors the runtime capability verdict", () => {

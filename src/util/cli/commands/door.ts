@@ -256,8 +256,9 @@ const LOCK_RULE_USAGE = [
   "Usage: ufa door lock-rule <DOOR> [keep-lock|keep-unlock|lock-early|lock-now|reset|DURATION] [--json] [--scrub] [--api ...] [--debug]",
   "",
   "Read or set the temporary locking rule on a door. With no rule argument, the rule in force is read and printed; with one, it is established.",
-  "The read goes through the official API. Setting goes through whichever API can express the rule: keep-lock, keep-unlock, lock-now, reset, and a",
-  "DURATION (a custom rule in whole minutes, e.g. 30m) work with credentials alone, while lock-early requires the official API.",
+  "The read goes through the official API where it is available and through credentials alone otherwise. Setting goes through whichever API can",
+  "express the rule: keep-lock, keep-unlock, lock-now, reset, and a DURATION (a custom rule in whole minutes, e.g. 30m) work with credentials alone,",
+  "while lock-early requires the official API.",
   "",
   "Options:",
   "  --json       Emit the rule read as a single line of JSON, field order preserved.",
@@ -310,8 +311,8 @@ function describeLockRule(rule: AccessLockRule): string {
 }
 
 /**
- * `ufa door lock-rule`. With no rule argument, reads the rule in force through the official API - the one channel that can answer - and with one, establishes it
- * through the driving handle's projection, whose routing decides the path per verb, or through the official facade where no handle drives the door.
+ * `ufa door lock-rule`. With no rule argument, reads the rule in force, and with one, establishes it. Both go through the driving handle's projection, whose routing
+ * decides the path - per verb for a set - or through the official facade where no handle drives the door.
  *
  * @category CLI
  */
@@ -347,20 +348,16 @@ const lockRuleHandler = async (ctx: CommandContext): Promise<void> => {
 
   if(rule === undefined) {
 
-    // The read is official surface in every mode, and the refusals - a missing token, a direct-only choice - are knowable before anything connects.
-    requireSurface(credentials, "official", "lock-rule read", api);
-
     await using client = await openDoorClient(ctx, { ...((api !== undefined) && { api }), credentials, debug: values.debug === true });
 
-    const spaces = requireOfficial(client, "lock-rule read").spaces;
     const doorTarget = findDoorTarget(client, target);
 
-    // The read is door-addressed on both arms, so the only thing the arm decides is where the door's identity is read from.
-    const doorId = (doorTarget.kind === "door") ? doorTarget.doorId : doorTarget.hub.doorId;
+    // The read takes the set's arms: a door a handle drives is read through that handle, whose routing reaches either API, and a door no handle drives is read on
+    // the official surface that addresses doors directly, refused in the set arm's words where that surface is out of reach.
+    const read = (doorTarget.kind === "door") ? await doorArmSpaces(client, doorTarget.door).fetchLockRule(doorTarget.doorId, { signal: ctx.signal }) :
+      await doorTarget.hub.lockRule({ signal: ctx.signal });
 
-    const inForce = createDocumentScrubber(values.scrub === true)(await spaces.fetchLockRule(doorId, { signal: ctx.signal }));
-
-    renderDocument(ctx.output, inForce, (values.json === true) ? "json" : "default");
+    renderDocument(ctx.output, createDocumentScrubber(values.scrub === true)(read), (values.json === true) ? "json" : "default");
 
     return;
   }
