@@ -523,14 +523,14 @@ setLockRule(rule, opts?): Promise<void>;
 
 Set the rule governing this hub's lock.
 
-**Which API carries this depends on the rule.** The official path serves every verb where one is available; the direct path serves the three the Access
-application's own endpoint can express - `reset`, `keep_unlock`, and `custom`. The other three are official-only, so a client with no working official path
-refuses them rather than approximating.
+**Which API carries this depends on the rule.** The official path serves every verb where one is available; the direct path serves every verb the Access
+application's own endpoint can express, which is all of them but `lock_early`. That verb is official-only, so a client with no working official path refuses it
+rather than approximating.
 
 **A rule can name the door it governs.** `doorId` defaults to this handle's own door, and a rule targeting any other door takes the official path alone: the Access
-application's own rule resource is keyed by the device rather than by the door, so it can only ever govern the door that device resolves for itself. A client with
-no working official path refuses such a rule rather than writing it to a door the caller did not ask for. A target that resolves to this handle's own door is the
-same write the default is, and takes the direct path exactly as the default does.
+application's own rule resource is keyed by the device, and while its request names the door the rule governs, it is proven only for the door that device
+resolves for itself. A client with no working official path refuses such a rule rather than sending it where it is unproven. A target that resolves to this
+handle's own door is the same write the default is, and takes the direct path exactly as the default does.
 
 #### Parameters
 

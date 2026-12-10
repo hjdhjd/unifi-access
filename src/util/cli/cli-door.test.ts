@@ -724,22 +724,17 @@ describe("the door lock-rule command", () => {
     }
   });
 
-  test("each official-only verb surfaces the routing service's own capability refusal on a credential-only client", async () => {
+  test("the official-only verb surfaces the routing service's own capability refusal on a credential-only client", async () => {
 
-    for(const verb of [ "keep-lock", "lock-early", "lock-now" ]) {
+    const refusal = new AccessCapabilityError("This UniFi Access client cannot set the lock rule, because the rule requires the official API.");
+    const { calls, client } = makeFakeClient({ ...HUB_SPEC,
+      devices: [{ doorId: "door-1", id: "hub-1", lockRuleError: refusal, name: "Acme Name 6" }] });
+    const { ctx } = makeCommandContext({ args: [ "lock-rule", "Acme Name 6", "lock-early" ], calls, client, credentials: CREDENTIALS_PAIR });
 
-      const refusal = new AccessCapabilityError("This UniFi Access client cannot set the lock rule, because the rule requires the official API.");
-      const { calls, client } = makeFakeClient({ ...HUB_SPEC,
-        devices: [{ doorId: "door-1", id: "hub-1", lockRuleError: refusal, name: "Acme Name 6" }] });
-      const { ctx } = makeCommandContext({ args: [ "lock-rule", "Acme Name 6", verb ], calls, client, credentials: CREDENTIALS_PAIR });
+    // The CLI surfaces the library's verdict rather than restating it: the typed error propagates untouched to the entry point's calm cascade.
+    await assert.rejects(async () => door.run(ctx), AccessCapabilityError);
 
-      // The CLI surfaces the library's verdict rather than restating it: the typed error propagates untouched to the entry point's calm cascade.
-      // Sequential by intent: each verb is asserted on its own invocation.
-      // eslint-disable-next-line no-await-in-loop
-      await assert.rejects(async () => door.run(ctx), AccessCapabilityError, verb);
-
-      assert.deepEqual(calls.lockRules, [], verb);
-    }
+    assert.deepEqual(calls.lockRules, []);
   });
 
   test("a token-mode set on a door a handle drives goes through that handle", async () => {

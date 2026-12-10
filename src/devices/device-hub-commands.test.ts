@@ -10,6 +10,7 @@ import { describe, test } from "node:test";
 import { AccessProtocolError } from "../errors.ts";
 import { accessBootstrap2026Fixture } from "../protocol/topology.fixtures.ts";
 import assert from "node:assert/strict";
+import { lockRuleEndpoint } from "./endpoints.ts";
 import { present } from "homebridge-plugin-utils/testing";
 
 describe("the hub commands", () => {
@@ -47,12 +48,12 @@ describe("the hub commands", () => {
     assert.equal(fixture.captured[0].body, undefined, "the close command carries no body at all");
   });
 
-  test("each lock rule sends its own payload to the rule resource", async () => {
+  test("each lock rule sends its own payload to the rule resource, naming the door it governs", async () => {
 
     const fixture = deviceFixture(accessBootstrap2026Fixture);
-    const path = "/proxy/access/api/v2/device/" + UAH_ID + "/lock_rule?get_result=true";
+    const path = "/proxy/access/api/v2/device/" + UAH_ID + "/lock_rule?get_result=true&location_id=" + DOOR_HUB;
 
-    for(let i = 0; i < 3; i++) {
+    for(let i = 0; i < 5; i++) {
 
       intercept(fixture, { method: "PUT", path });
     }
@@ -61,13 +62,24 @@ describe("the hub commands", () => {
 
     await hub.setLockRule({ type: "reset" });
     await hub.setLockRule({ type: "keep_unlock" });
+    await hub.setLockRule({ type: "keep_lock" });
+    await hub.setLockRule({ type: "lock_now" });
 
     // The valid-custom case is the validator's other polarity: a well-formed interval passes the guard and reaches the wire.
     await hub.setLockRule({ interval: 30, type: "custom" });
 
-    assert.deepEqual(fixture.captured.map((request) => request.method), [ "PUT", "PUT", "PUT" ]);
-    assert.deepEqual(fixture.captured.map((request) => String(request.body)),
-      [ JSON.stringify({ type: "reset" }), JSON.stringify({ type: "keep_unlock" }), JSON.stringify({ interval: 30, type: "custom" }) ]);
+    // One query carries both parameters, so the door follows the result parameter rather than opening a second query.
+    assert.deepEqual(fixture.captured.map((request) => request.method), [ "PUT", "PUT", "PUT", "PUT", "PUT" ]);
+    assert.deepEqual(fixture.captured.map((request) => request.path), [ path, path, path, path, path ]);
+    assert.deepEqual(fixture.captured.map((request) => String(request.body)), [ JSON.stringify({ type: "reset" }), JSON.stringify({ type: "keep_unlock" }),
+      JSON.stringify({ type: "keep_lock" }), JSON.stringify({ type: "lock_now" }), JSON.stringify({ interval: 30, type: "custom" }) ]);
+  });
+
+  test("the rule resource carries the door it names encoded, after the result parameter", () => {
+
+    // A door id is the controller's to spell, so the builder encodes it rather than trusting it to be URL-safe.
+    assert.equal(lockRuleEndpoint("controller.test", UAH_ID, "door/1 &2"),
+      "https://controller.test/proxy/access/api/v2/device/" + UAH_ID + "/lock_rule?get_result=true&location_id=door%2F1%20%262");
   });
 
   test("a custom rule whose interval is not a positive whole number is refused before anything is sent", async () => {
@@ -176,7 +188,7 @@ describe("the hub commands", () => {
     const fixture = deviceFixture(accessBootstrap2026Fixture);
 
     intercept(fixture, { body: REFUSED, method: "PUT", path: "/proxy/access/api/v2/location/" + DOOR_HUB + "/unlock?control_cmd=close" });
-    intercept(fixture, { body: REFUSED, method: "PUT", path: "/proxy/access/api/v2/device/" + UAH_ID + "/lock_rule?get_result=true" });
+    intercept(fixture, { body: REFUSED, method: "PUT", path: "/proxy/access/api/v2/device/" + UAH_ID + "/lock_rule?get_result=true&location_id=" + DOOR_HUB });
 
     const hub = present(fixture.registry.hub(UAH_ID), "the hub");
 
@@ -194,7 +206,7 @@ describe("the hub commands", () => {
 
     intercept(fixture, { method: "PUT", path: "/proxy/access/api/v2/location/" + DOOR_HUB + "/unlock" });
     intercept(fixture, { method: "PUT", path: "/proxy/access/api/v2/location/" + DOOR_HUB + "/unlock?control_cmd=close" });
-    intercept(fixture, { method: "PUT", path: "/proxy/access/api/v2/device/" + UAH_ID + "/lock_rule?get_result=true" });
+    intercept(fixture, { method: "PUT", path: "/proxy/access/api/v2/device/" + UAH_ID + "/lock_rule?get_result=true&location_id=" + DOOR_HUB });
 
     const hub = present(fixture.registry.hub(UAH_ID), "the hub");
 
@@ -310,7 +322,7 @@ describe("the hub commands", () => {
      * target was named at all, so a caller spelling out the door this handle would have chosen reaches the same device-keyed resource with the same bytes.
      */
     const fixture = deviceFixture(accessBootstrap2026Fixture);
-    const path = "/proxy/access/api/v2/device/" + UAH_ID + "/lock_rule?get_result=true";
+    const path = "/proxy/access/api/v2/device/" + UAH_ID + "/lock_rule?get_result=true&location_id=" + DOOR_HUB;
 
     intercept(fixture, { method: "PUT", path });
 
@@ -324,8 +336,8 @@ describe("the hub commands", () => {
 
   test("refuses a lock rule aimed at another door on a client holding no official path", async () => {
 
-    /* The direct rule resource is keyed by the device, so it governs the door that device resolves for itself and can say nothing about any other one. A rule
-     * aimed elsewhere therefore has no direct expression to fall back on, and a client holding nothing else refuses it rather than writing it to the wrong door.
+    /* The direct rule resource is keyed by the device and is proven only for the door that device resolves for itself. A rule aimed elsewhere therefore has no
+     * direct expression to fall back on, whichever verb it carries, and a client holding nothing else refuses it rather than sending it where it is unproven.
      */
     const fixture = deviceFixture(accessBootstrap2026Fixture);
     const hub = present(fixture.registry.hub(UAH_ID), "the hub");
@@ -338,7 +350,13 @@ describe("the hub commands", () => {
       name: "AccessCapabilityError"
     });
 
-    assert.equal(fixture.captured.length, 0, "and nothing reached the direct transport, which could only have addressed this device's own door");
+    await assert.rejects(async () => hub.setLockRule({ type: "lock_now" }, { doorId: DOOR_MINI }), {
+
+      message: /the lock_now lock rule for door "Test Name 23"/,
+      name: "AccessCapabilityError"
+    });
+
+    assert.equal(fixture.captured.length, 0, "and nothing reached the direct transport, which is proven only for this device's own door");
   });
 
   test("each door command still fails loudly on a handle whose device has left the state, named target or not", async () => {

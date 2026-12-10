@@ -244,17 +244,17 @@ describe("the routing decision", () => {
     const { service } = makeService({ calls });
 
     await service.routedSetLockRule({ deviceId: UAH_ID, direct: direct(calls, "reset"), doorId: DOOR_HUB, rule: { type: "reset" } });
-    await service.routedSetLockRule({ deviceId: UAH_ID, doorId: DOOR_HUB, rule: { type: "lock_now" } });
+    await service.routedSetLockRule({ deviceId: UAH_ID, doorId: DOOR_HUB, rule: { type: "lock_early" } });
 
-    assert.deepEqual(calls.lockRules, [ { call: {}, id: DOOR_HUB, rule: { type: "reset" } }, { call: {}, id: DOOR_HUB, rule: { type: "lock_now" } } ]);
+    assert.deepEqual(calls.lockRules, [ { call: {}, id: DOOR_HUB, rule: { type: "reset" } }, { call: {}, id: DOOR_HUB, rule: { type: "lock_early" } } ]);
 
     // A rule with no direct expression and no official path has nowhere to go, which is the capability error rather than an approximation.
     const credentialCalls = newCalls();
     const credential = makeService({ calls: credentialCalls, capabilities: { mode: "credential", official: false }, official: false });
 
-    await assert.rejects(async () => credential.service.routedSetLockRule({ deviceId: UAH_ID, doorId: DOOR_HUB, rule: { type: "lock_now" } }), {
+    await assert.rejects(async () => credential.service.routedSetLockRule({ deviceId: UAH_ID, doorId: DOOR_HUB, rule: { type: "lock_early" } }), {
 
-      message: /the lock_now lock rule for door "Test Name 11"/,
+      message: /the lock_early lock rule for door "Test Name 11"/,
       name: "AccessCapabilityError"
     });
   });
@@ -531,9 +531,9 @@ describe("the per-device firmware floor", () => {
 
     assert.deepEqual(unlockRefused.direct, ["unlock"], "the refused unlock fell back to its direct expression and recorded its floor");
 
-    await fromUnlock.service.routedSetLockRule({ deviceId: UAH_ID, doorId: DOOR_HUB, rule: { type: "lock_now" } });
+    await fromUnlock.service.routedSetLockRule({ deviceId: UAH_ID, doorId: DOOR_HUB, rule: { type: "lock_early" } });
 
-    assert.deepEqual(unlockRefused.lockRules, [{ call: {}, id: DOOR_HUB, rule: { type: "lock_now" } }],
+    assert.deepEqual(unlockRefused.lockRules, [{ call: {}, id: DOOR_HUB, rule: { type: "lock_early" } }],
       "and the lock rule still reached the official path on that same device");
 
     // The other direction, which is the same claim with the commands exchanged.
@@ -993,7 +993,7 @@ describe("what is not a capability verdict", () => {
       const { service } = makeService({ calls, refuse: () => new AccessApiError("refused", { code }) });
 
       // eslint-disable-next-line no-await-in-loop
-      await assert.rejects(async () => service.routedSetLockRule({ deviceId: UAH_ID, doorId: DOOR_HUB, rule: { type: "lock_now" } }), (error: unknown) => {
+      await assert.rejects(async () => service.routedSetLockRule({ deviceId: UAH_ID, doorId: DOOR_HUB, rule: { type: "lock_early" } }), (error: unknown) => {
 
         assert.ok(error instanceof AccessCapabilityError, code + " should reach the caller as a capability error");
         assert.ok(!(error instanceof AccessApiError), "the refusal reaches the caller as a capability error rather than as the raw official error");
@@ -1172,9 +1172,9 @@ describe("the caller's abort signal", () => {
     const { service } = makeService({ calls });
     const controller = new AbortController();
 
-    await service.routedSetLockRule({ deviceId: UAH_ID, doorId: DOOR_HUB, rule: { type: "lock_now" }, signal: controller.signal });
+    await service.routedSetLockRule({ deviceId: UAH_ID, doorId: DOOR_HUB, rule: { type: "lock_early" }, signal: controller.signal });
 
-    assert.deepEqual(calls.lockRules, [{ call: { signal: controller.signal }, id: DOOR_HUB, rule: { type: "lock_now" } }]);
+    assert.deepEqual(calls.lockRules, [{ call: { signal: controller.signal }, id: DOOR_HUB, rule: { type: "lock_early" } }]);
     assert.equal(calls.lockRules[0]?.call.signal, controller.signal, "and the signal is the caller's own");
   });
 

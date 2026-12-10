@@ -81,19 +81,21 @@ export function deviceRestartEndpoint(host: string, id: string): string {
 }
 
 /**
- * The endpoint that sets a device's lock rule. The query parameter asks the controller to answer with the resulting rule rather than an empty acknowledgement, which
- * is how the rule write reports what it actually established.
+ * The endpoint that sets a device's lock rule on the door it names. The first query parameter asks the controller to answer with the resulting rule rather than an
+ * empty acknowledgement, which is how the rule write reports what it actually established. The second names the door the rule governs, because the resource is
+ * keyed by the device rather than by the door, and the request says which door it means rather than leaving the controller to infer one.
  *
- * @param host - The controller's URL authority: the address without a scheme, an IPv6 literal bracketed and any port kept.
- * @param id   - The device's `unique_id`.
+ * @param host       - The controller's URL authority: the address without a scheme, an IPv6 literal bracketed and any port kept.
+ * @param id         - The device's `unique_id`.
+ * @param locationId - The `unique_id` of the door the rule governs.
  *
  * @returns The fully-qualified endpoint URL.
  *
  * @category Devices
  */
-export function lockRuleEndpoint(host: string, id: string): string {
+export function lockRuleEndpoint(host: string, id: string, locationId: string): string {
 
-  return deviceEndpoint(host, id) + "/lock_rule?get_result=true";
+  return deviceEndpoint(host, id) + "/lock_rule?get_result=true&location_id=" + encodeURIComponent(locationId);
 }
 
 /**

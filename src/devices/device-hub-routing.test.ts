@@ -158,26 +158,44 @@ describe("the hub commands under routing", () => {
     const hub = present(fixture.registry.hub(UAH_ID), "the hub");
 
     await hub.setLockRule({ interval: 2, type: "custom" });
-    await hub.setLockRule({ type: "lock_now" });
+    await hub.setLockRule({ type: "lock_early" });
 
     // Both took the official path, addressed by door, with the rule carried through unchanged in each case.
     assert.deepEqual(fixture.official.lockRules,
-      [ { call: {}, id: DOOR_HUB, rule: { interval: 2, type: "custom" } }, { call: {}, id: DOOR_HUB, rule: { type: "lock_now" } } ]);
+      [ { call: {}, id: DOOR_HUB, rule: { interval: 2, type: "custom" } }, { call: {}, id: DOOR_HUB, rule: { type: "lock_early" } } ]);
   });
 
   test("sends the direct lock rule's proven bytes when the official path refuses the device", async () => {
 
     const fixture = routedFixture({ refuse: () => new AccessApiError("too old", { code: "CODE_DEVICE_API_NOT_SUPPORTED" }) });
 
-    intercept(fixture, { method: "PUT", path: "/proxy/access/api/v2/device/" + UAH_ID + "/lock_rule?get_result=true" });
+    intercept(fixture, { method: "PUT", path: "/proxy/access/api/v2/device/" + UAH_ID + "/lock_rule?get_result=true&location_id=" + DOOR_HUB });
 
     const hub = present(fixture.registry.hub(UAH_ID), "the hub");
 
     await hub.setLockRule({ interval: 2, type: "custom" });
 
     // The direct wire shape is unchanged by routing: the same device-keyed resource and the same body the direct-path rows assert.
-    assert.equal(fixture.captured[0]?.path, "/proxy/access/api/v2/device/" + UAH_ID + "/lock_rule?get_result=true");
+    assert.equal(fixture.captured[0]?.path, "/proxy/access/api/v2/device/" + UAH_ID + "/lock_rule?get_result=true&location_id=" + DOOR_HUB);
     assert.equal(String(fixture.captured[0].body), JSON.stringify({ interval: 2, type: "custom" }));
+  });
+
+  test("falls back to the direct path for keep_lock and lock_now when the official path refuses the device", async () => {
+
+    const fixture = routedFixture({ refuse: () => new AccessApiError("too old", { code: "CODE_DEVICE_API_NOT_SUPPORTED" }) });
+    const path = "/proxy/access/api/v2/device/" + UAH_ID + "/lock_rule?get_result=true&location_id=" + DOOR_HUB;
+
+    intercept(fixture, { method: "PUT", path });
+    intercept(fixture, { method: "PUT", path });
+
+    const hub = present(fixture.registry.hub(UAH_ID), "the hub");
+
+    await hub.setLockRule({ type: "keep_lock" });
+    await hub.setLockRule({ type: "lock_now" });
+
+    assert.deepEqual(fixture.official.lockRules, [], "the official attempts were refused rather than recorded");
+    assert.deepEqual(fixture.captured.map((request) => [ request.path, String(request.body) ]),
+      [ [ path, JSON.stringify({ type: "keep_lock" }) ], [ path, JSON.stringify({ type: "lock_now" }) ] ]);
   });
 
   test("refuses an official-only rule outright when the device is floor-refused and no direct expression exists", async () => {
@@ -185,7 +203,7 @@ describe("the hub commands under routing", () => {
     const fixture = routedFixture({ refuse: () => new AccessApiError("too old", { code: "CODE_DEVICE_API_NOT_SUPPORTED" }) });
     const hub = present(fixture.registry.hub(UAH_ID), "the hub");
 
-    await assert.rejects(async () => hub.setLockRule({ type: "lock_now" }), AccessCapabilityError);
+    await assert.rejects(async () => hub.setLockRule({ type: "lock_early" }), AccessCapabilityError);
     assert.equal(fixture.captured.length, 0, "and nothing reached the direct path, which cannot express it");
   });
 
@@ -329,10 +347,10 @@ describe("the hub commands under routing", () => {
     assert.notEqual(DOOR_MINI, hub.doorId, "the target names a different door from the one this handle resolves for itself");
 
     await hub.setLockRule({ interval: 2, type: "custom" }, { doorId: DOOR_MINI });
-    await hub.setLockRule({ type: "lock_now" }, { doorId: DOOR_MINI });
+    await hub.setLockRule({ type: "lock_early" }, { doorId: DOOR_MINI });
 
     assert.deepEqual(fixture.official.lockRules,
-      [ { call: {}, id: DOOR_MINI, rule: { interval: 2, type: "custom" } }, { call: {}, id: DOOR_MINI, rule: { type: "lock_now" } } ]);
+      [ { call: {}, id: DOOR_MINI, rule: { interval: 2, type: "custom" } }, { call: {}, id: DOOR_MINI, rule: { type: "lock_early" } } ]);
     assert.equal(fixture.captured.length, 0, "and the device-keyed direct resource was never reached");
   });
 

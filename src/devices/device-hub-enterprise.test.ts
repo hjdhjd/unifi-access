@@ -62,7 +62,7 @@ describe("the Enterprise Access Hub port matrix", () => {
 
     assert.equal(port2.config.unique_id, EAH_PORT_2, "the handle reads the synthesized record rather than the hub's");
 
-    intercept(fixture, { method: "PUT", path: "/proxy/access/api/v2/device/" + EAH_PORT_2 + "/lock_rule?get_result=true" });
+    intercept(fixture, { method: "PUT", path: "/proxy/access/api/v2/device/" + EAH_PORT_2 + "/lock_rule?get_result=true&location_id=" + EAH_DOOR_2 });
 
     await port2.setLockRule({ type: "reset" });
 

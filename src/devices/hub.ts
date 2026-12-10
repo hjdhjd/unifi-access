@@ -18,15 +18,15 @@ const DOOR_COMMAND_REFUSED = "The UniFi Access controller refused the door comma
 
 // The lock rules the Access application's own endpoint can express. The rest of the vocabulary is reachable only through the official API, so a rule outside this
 // set has no direct-path fallback to offer the routing decision.
-const DIRECT_LOCK_RULES = new Set([ "custom", "keep_unlock", "reset" ]);
+const DIRECT_LOCK_RULES = new Set([ "custom", "keep_lock", "keep_unlock", "lock_now", "reset" ]);
 
 /**
  * The rule that governs how a door's lock behaves until something changes it.
  *
  * There is one lock-rule vocabulary on this controller and both of the library's channels speak it, so this names the official surface's
  * own union rather than restating it - two hand-maintained spellings of one wire vocabulary would drift the first time the controller
- * gained a verb. Which verbs each path can carry differs even though the vocabulary does not: `reset`, `keep_unlock`, and `custom` are
- * expressible on the direct path, and every verb outside `DIRECT_LOCK_RULES` is reachable only through the official API.
+ * gained a verb. Which verbs each path can carry differs even though the vocabulary does not: every verb but `lock_early` is expressible
+ * on the direct path, and `lock_early` is reachable only through the official API.
  *
  * A `custom` rule's interval is in whole MINUTES, which is what both the wire and the reference speak - a value of 2 holds the door unlocked for two minutes. As a
  * union rather than one shape with a nullable duration, the combinations that have no meaning cannot be written at all: there is no way to ask for a `reset` with
@@ -229,14 +229,14 @@ export class AccessHub extends AccessDevice {
   /**
    * Set the rule governing this hub's lock.
    *
-   * **Which API carries this depends on the rule.** The official path serves every verb where one is available; the direct path serves the three the Access
-   * application's own endpoint can express - `reset`, `keep_unlock`, and `custom`. The other three are official-only, so a client with no working official path
-   * refuses them rather than approximating.
+   * **Which API carries this depends on the rule.** The official path serves every verb where one is available; the direct path serves every verb the Access
+   * application's own endpoint can express, which is all of them but `lock_early`. That verb is official-only, so a client with no working official path refuses it
+   * rather than approximating.
    *
    * **A rule can name the door it governs.** `doorId` defaults to this handle's own door, and a rule targeting any other door takes the official path alone: the Access
-   * application's own rule resource is keyed by the device rather than by the door, so it can only ever govern the door that device resolves for itself. A client with
-   * no working official path refuses such a rule rather than writing it to a door the caller did not ask for. A target that resolves to this handle's own door is the
-   * same write the default is, and takes the direct path exactly as the default does.
+   * application's own rule resource is keyed by the device, and while its request names the door the rule governs, it is proven only for the door that device
+   * resolves for itself. A client with no working official path refuses such a rule rather than sending it where it is unproven. A target that resolves to this
+   * handle's own door is the same write the default is, and takes the direct path exactly as the default does.
    *
    * @param rule - The rule to establish. A `custom` rule's interval is a positive whole number of minutes.
    * @param opts - Which door the rule governs, and an optional abort signal.
@@ -261,7 +261,7 @@ export class AccessHub extends AccessDevice {
 
     /* Whether the rule has a direct-path expression at all is decided here, where the direct endpoint's vocabulary is known, and carried to the routing decision as
      * the presence or absence of a fallback rather than as a flag it would have to interpret. The door the rule governs is the other half of that decision: the
-     * direct rule resource is keyed by the device, so it governs the door that device resolves for itself and can say nothing about any other one. What is
+     * direct rule resource is keyed by the device and names its door in the request, and it is proven only for the door that device resolves for itself. What is
      * compared is therefore the resolved doors rather than whether a target was supplied - a rule naming this handle's own door asks for exactly what the default
      * asks for and keeps its direct expression, while a rule naming a different door has no direct expression to offer.
      */
@@ -272,7 +272,7 @@ export class AccessHub extends AccessDevice {
       deviceId: this.id,
       ...(directExpressible && { direct: async (): Promise<void> => {
 
-        const response = await this.dispatch(lockRuleEndpoint(this.ctx.host, this.id),
+        const response = await this.dispatch(lockRuleEndpoint(this.ctx.host, this.id, doorId),
           { body: rule, method: "PUT", ...((opts.signal !== undefined) && { signal: opts.signal }) });
 
         this.requireDomainSuccess(response, DOOR_COMMAND_REFUSED);
