@@ -37,8 +37,8 @@ export const PORT_EXTENSION = "port_setting";
  *
  * Declared structurally rather than as the stored device record, so this module depends on exactly the members it consults and takes no type edge to the reducer.
  * Each member serves one read. `extension_name` is what tells a port binding from every other extension kind a record can carry; `target_value` is the bound door's
- * identity; `target_name` is what the controller wrote beside it; `source_id` names the port the binding belongs to; and `target_config` holds the rows the relay and
- * door-position keys are read from. Both the wire's device record and the reducer's stored form satisfy this.
+ * identity; `target_name` is what the controller wrote beside it; `source_id` names the port the binding belongs to; and `target_config` holds the port's configuration
+ * rows. Both the wire's device record and the reducer's stored form satisfy this.
  */
 export interface AccessPortBindingSource {
 
@@ -128,11 +128,33 @@ export function *portExtensionsOf<T extends { readonly extension_name: string }>
 const DPS_ROW = "dps_key";
 const RELAY_ROW = "relay_key";
 
+// A port configuration row's value, as the wire types it.
+type PortRowValue = NonNullable<PortBindingExtension["target_config"]>[number]["config_value"];
+
+/**
+ * A named row's value from a port extension's configuration, exactly as the wire carried it: a boolean, a number or a string.
+ *
+ * This is the one lookup of a port's configuration row. The string read below answers through it, and so does a gate's setup, which reads a numeric row beside its
+ * string ones and selects its port by whether a row is there at all, whatever the row carries.
+ *
+ * @param extension - A port extension (only its configuration rows are read).
+ * @param row       - The `config_key` of the row to read.
+ *
+ * @returns The row's value, or `undefined` where the extension carries no such row.
+ *
+ * @category Protocol
+ */
+export function rawRowValueOf(extension: PortBindingExtension, row: string): PortRowValue | undefined {
+
+  return extension.target_config?.find((entry) => entry.config_key === row)?.config_value;
+}
+
 /**
  * A named row's value from a port extension's configuration, where the row is there and its value is a string. The wire types a row's value as a boolean, a number or
  * a string, and what a row names here is a string, so a row carrying anything else says nothing.
  *
- * This is the one read of a port's configuration row: the bindings below and the terminal catalog's duty selector each go through it.
+ * This is the one string read of a port's configuration row, answered through {@link rawRowValueOf}: the bindings below and the terminal catalog's duty selector each
+ * go through it.
  *
  * @param extension - A port extension (only its configuration rows are read).
  * @param row       - The `config_key` of the row to read.
@@ -143,7 +165,7 @@ const RELAY_ROW = "relay_key";
  */
 export function rowValueOf(extension: PortBindingExtension, row: string): string | undefined {
 
-  const value = extension.target_config?.find((entry) => entry.config_key === row)?.config_value;
+  const value = rawRowValueOf(extension, row);
 
   return (typeof value === "string") ? value : undefined;
 }

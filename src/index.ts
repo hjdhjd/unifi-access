@@ -112,6 +112,10 @@ export { ACCESS_TERMINAL_INPUTS } from "./protocol/terminal-inputs.ts";
 export type { AccessTerminalInput, AccessTerminalInputFacts } from "./protocol/terminal-inputs.ts";
 export { PORT_EXTENSION, hubDoorScopes } from "./protocol/port-bindings.ts";
 export type { AccessHubDoorScope, AccessHubDoorScopeSource, AccessPortBinding, AccessPortBindingSource } from "./protocol/port-bindings.ts";
+// The gate setup - a gate's operating mode and, for a gate its users operate by hand, how many buttons drive it, read from the gate port's own configuration. A
+// value export on the port-binding vocabulary's terms: the table from a port's rows to a mode has one home, so a consumer choosing a gate's controls reads no row.
+export { gateSetup } from "./protocol/gate-setup.ts";
+export type { AccessGateSetup } from "./protocol/gate-setup.ts";
 
 // Official API - the facade a consumer reaches through `client.official`, the webhook payload shapes it receives on its own HTTP surface, and the pure function that
 // establishes a delivery is authentic. The facade and its domains are types rather than values, because a consumer receives them from the client rather than

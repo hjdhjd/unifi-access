@@ -144,11 +144,12 @@ export interface AccessEventTamperAlertInterface {
  * `remain_unlock` is the lock rule the door reports itself held by, captured on the location carrier of UniFi Access 4.3.24 beside the door's own lock and position.
  *
  * The gate members and the schedule members are declared from the controller's own type definitions rather than from a capture, and no capture in hand carries
- * any of them, so each is typed as those definitions marshal it and no value of any is known. `hub_gate_door_mode` is a gate's operating mode, absent on hardware
- * that is no gate: the controller's own web interface reads a door as a gate when it is set to anything but `none`, offers an entry direction in mode `1_2`, and in
- * mode `2_2` reads `manually_action_button_number` to offer open and close, or open, stop and close. `operators` describes the operators a gate drives, and
- * `unlock_schedule` and `enable` are the definitions' schedule string and enable flag. Which buttons a consumer offers for a gate is policy this library holds no
- * opinion about, so these members are published as the controller reports them.
+ * any of them, so each is typed as those definitions marshal it and no value of any is known. `hub_gate_door_mode` is a gate's operating mode and
+ * `manually_action_button_number` its button count, both absent on hardware that is no gate: the controller's own web interface reads a door as a gate when its mode
+ * is set to anything but `none`. {@link AccessGateSetup} states what each mode and button count means, and {@link gateSetup} reads them from the gate port's own
+ * configuration, which the topology and an original-dialect device update carry where an entry seeded at connect carries neither member. `operators` describes the
+ * operators a gate drives, and `unlock_schedule` and `enable` are the definitions' schedule string and enable flag. Which buttons a consumer offers for a gate is
+ * policy this library holds no opinion about, so these members are published as the controller reports them.
  *
  * Every member but the door's own identity is optional, which describes what an entry's source established rather than a sparse wire. A door hub reports the whole
  * record on every notification, so an entry born from one of its reports carries them all, while hardware this library holds no capture of may report fewer members and
