@@ -10,12 +10,12 @@
  * design: it answers the document's own object, for a caller to read and never to write.
  */
 import type { AccessBootstrapConfig, AccessDeviceConfig, AccessDeviceEntryConfig, AccessEventPacket } from "../types/index.ts";
+import { accessBootstrap2026Fixture, accessBootstrapEahFixture } from "./topology.fixtures.ts";
 import { accessEventPackets2024Fixture, accessEventPacketsDoorStateFixture, accessEventPacketsFixture, accessEventPacketsHistoricalFixture,
   accessEventPacketsInteractiveFixture, accessEventPacketsLockRuleFixture, accessEventPacketsOfficialSocketFixture,
   accessEventPacketsTamperFixture } from "./events.fixtures.ts";
 import type { AccessPortBinding } from "./port-bindings.ts";
 import type { AccessTypedEvent } from "./events.ts";
-import { accessBootstrap2026Fixture } from "./topology.fixtures.ts";
 import assert from "node:assert/strict";
 import { classifyPacket } from "./events.ts";
 import { topologyDevices } from "../testing.helpers.ts";
@@ -79,6 +79,34 @@ export const EAH_BINDINGS: readonly AccessPortBinding[] = [
 const DUTY_EXTENSION = "port_setting";
 const DUTY_ENTRY = "rex_button_mode";
 
+/* Stand-in identities for hub hardware no committed capture holds - a UA Retrofit Hub 2, a UA Gate hub and a UA Elevator - in an identity space no capture uses,
+ * and those of the port extensions binding their doors. The doors they serve are the Enterprise document's own, so a record built for one of them reads against
+ * doors a real topology carries.
+ */
+export const RETROFIT_ID = "aabbcc0000f0";
+export const GATE_ID = "aabbcc0000f1";
+export const ELEVATOR_ID = "aabbcc0000f2";
+export const RETROFIT_PORT_1 = "00000000-0000-0000-0000-0000000000f0";
+export const RETROFIT_PORT_2 = "00000000-0000-0000-0000-0000000000f1";
+export const GATE_PORT_1 = "00000000-0000-0000-0000-0000000000f2";
+export const GATE_PORT_2 = "00000000-0000-0000-0000-0000000000f3";
+
+/* The port extensions of one captured UA Gate update, reduced to the rows the keys are read from and completed with stand-in identities and the tag captured port
+ * rows carry, its first port bound to the Enterprise document's front door as the gate and its second to the northeast door as the pedestrian door. The first port
+ * names its relay before its sensor and the second the other way round, as the controller delivered them, so a read going by position would fail against it.
+ */
+export const GATE_EXTENSIONS: NonNullable<AccessDeviceConfig["extensions"]> = [
+
+  { "device_id": GATE_ID, "extension_name": "port_setting", "source_id": "port1", "target_config": [
+    { "config_key": "relay_key", "config_tag": "device_setting", "config_value": "output_oper1_relay" },
+    { "config_key": "dps_key", "config_tag": "device_setting", "config_value": "input_gate_dps" } ], "target_name": "Test Name 90", "target_type": "door",
+  "target_value": EAH_DOOR_FRONT, "unique_id": GATE_PORT_1 },
+  { "device_id": GATE_ID, "extension_name": "port_setting", "source_id": "port2", "target_config": [
+    { "config_key": "dps_key", "config_tag": "device_setting", "config_value": "input_door_dps" },
+    { "config_key": "relay_key", "config_tag": "device_setting", "config_value": "output_door_lock_relay" } ], "target_name": "Test Name 91", "target_type": "door",
+  "target_value": EAH_DOOR_NORTHEAST, "unique_id": GATE_PORT_2 }
+];
+
 // One captured device by identity, failing loudly rather than quietly narrowing a suite if a document ever stops carrying it. The record handed back is the
 // document's own object, which is what makes every builder below responsible for copying whatever it varies.
 export const captured = (id: string, document: AccessBootstrapConfig = accessBootstrap2026Fixture): AccessDeviceConfig => {
@@ -94,13 +122,52 @@ export const captured = (id: string, document: AccessBootstrapConfig = accessBoo
  * and only the configuration rows are replaced, which is what keeps a test about the flags rather than about a mock shape.
  */
 export const withFlags = (id: string, flags: Record<string, string>,
-  document: AccessBootstrapConfig = accessBootstrap2026Fixture): AccessDeviceConfig => {
+  document: AccessBootstrapConfig = accessBootstrap2026Fixture): AccessDeviceConfig => ({ ...captured(id, document), "configs": flagRows(id, flags) });
 
-  const device = captured(id, document);
-  const configs: AccessDeviceEntryConfig[] = Object.entries(flags).map(([ key, value ]) => ({ "device_id": id, key, "tag": "hub_action", value }));
+// A device's configuration rows for a set of flags, in the shape a captured hub's own terminal rows take.
+const flagRows = (id: string, flags: Record<string, string>): AccessDeviceEntryConfig[] => Object.entries(flags).map(([ key, value ]) => ({ "device_id": id, key,
+  "tag": "hub_action", value }));
 
-  return { ...device, configs };
+/* One captured hub standing in for hub hardware no capture holds: the Enterprise Access Hub's record, placed at that document's building, with its identity, its
+ * model, its capabilities, its configuration rows and its extensions replaced by the ones given, and its own address and uplink following its identity. Everything
+ * else is the captured hub's, so a stand-in differs from real hardware only in what the controller's own definitions say that model carries. An absent extension
+ * list takes the extensions away, which is how a hub binding no port reads.
+ */
+export const standInHub = (options: { capabilities: readonly string[]; deviceType: string; extensions?: NonNullable<AccessDeviceConfig["extensions"]>;
+  flags: Record<string, string>; id: string; }): AccessDeviceConfig => {
+
+  const { extensions: _captured, ...hub } = captured(EAH_ID, accessBootstrapEahFixture);
+
+  return { ...hub, "capabilities": [...options.capabilities], "configs": flagRows(options.id, options.flags), "connected_uah_id": options.id,
+    "device_type": options.deviceType, ...((options.extensions !== undefined) && { "extensions": options.extensions }), "mac": options.id, "unique_id": options.id };
 };
+
+// A stand-in port extension binding one port of a stand-in hub to a door, carrying no configuration rows, which is every captured binding's shape for the keys read.
+const standInPort = (hub: string, id: string, port: string, door: string, name: string): NonNullable<AccessDeviceConfig["extensions"]>[number] => ({ "device_id": hub,
+  "extension_name": "port_setting", "source_id": port, "target_config": [], "target_name": name, "target_type": "door", "target_value": door, "unique_id": id });
+
+/* A UA Retrofit Hub 2, as the controller's definitions and capability list for it describe it: two numbered door ports bound to two of the Enterprise document's
+ * doors, each port's sensor, button and relays, the emergency inputs, and no wiring rows, because the controller marks it as hardware that reports no wiring.
+ */
+export const retrofitHub = (): AccessDeviceConfig => standInHub({ capabilities: [ "pin_code", "lock_relay_report", "door_bell", "is_hub", "identity_is_hub" ],
+  deviceType: "URET", extensions: [ standInPort(RETROFIT_ID, RETROFIT_PORT_1, "port1", EAH_DOOR_2, "Test Name 29"),
+    standInPort(RETROFIT_ID, RETROFIT_PORT_2, "port2", EAH_DOOR_NORTHWEST, "Test Name 54") ],
+  flags: { "input_d1_button": "off", "input_d1_dps": "off", "input_d2_button": "off", "input_d2_dps": "off", "input_emer": "off", "input_sw_emer": "off",
+    "output_d1_aux_relay": "off", "output_d1_lock_relay": "off", "output_d2_aux_relay": "off", "output_d2_lock_relay": "on" }, id: RETROFIT_ID });
+
+/* A UA Gate hub, as the controller's definitions and capability list for it describe it, bound through the gate excerpt: the gate's sensor wired and reading
+ * closed, the pedestrian door's sensor wired and reading open, so a read of either door that took its sibling's sensor answers the wrong position, beside both
+ * buttons and every relay the definitions name.
+ */
+export const gateHub = (): AccessDeviceConfig => standInHub({ capabilities: [ "multi_unlock_schedule", "is_hub", "identity_is_hub", "unlock_schedule" ],
+  deviceType: "UGT", extensions: GATE_EXTENSIONS,
+  flags: { "input_door_button": "off", "input_door_dps": "off", "input_gate_button": "off", "input_gate_dps": "on", "output_aux_relay": "off",
+    "output_door_lock_relay": "off", "output_oper1_relay": "off", "output_oper2_relay": "off", "wiring_state_door-dps-neg": "on", "wiring_state_door-dps-pos": "on",
+    "wiring_state_gate-dps-neg": "on", "wiring_state_gate-dps-pos": "on" }, id: GATE_ID });
+
+// A UA Elevator, which declares the hub capability, binds no port, and stands at the building: no door is its own, and no terminal the catalog speaks is among its rows.
+export const elevatorHub = (): AccessDeviceConfig => standInHub({ capabilities: [ "relay_mode", "is_hub", "identity_is_hub" ], deviceType: "UEL", flags: {},
+  id: ELEVATOR_ID });
 
 /* One captured device with its port extension's duty entry reassigned, or with its extensions taken away entirely when no duty is given. The duty is the wire's own
  * string rather than a narrowed vocabulary, so a value no hardware has been observed to report is a legal argument and the reads can be held to answering nothing
@@ -146,6 +213,16 @@ export const documentWith = (document: AccessBootstrapConfig, device: AccessDevi
   assert.ok(replaced, "the capture should carry device " + device.unique_id);
 
   return next;
+};
+
+/* A topology document with one more device record seated beside the root's own groups, as hardware the building hosts directly, so a suite can put a record no
+ * document carries in front of the reducer while every record the document does carry stays where it was. The document is cloned for the reason above.
+ */
+export const documentWithRoot = (document: AccessBootstrapConfig, device: AccessDeviceConfig): AccessBootstrapConfig => {
+
+  const next = structuredClone(document);
+
+  return { ...next, "device_groups": [ ...(next.device_groups ?? []), [structuredClone(device)] ] };
 };
 
 /* The whole captured corpus, in the order the groups were accreted. findPacket below returns the first match, so a newly accreted group spreads last: an event name

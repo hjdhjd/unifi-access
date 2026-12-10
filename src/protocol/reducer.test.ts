@@ -9,8 +9,9 @@ import type { AccessBootstrapConfig, AccessControllerConfig, AccessDeviceConfig,
 import type { AccessState, AccessStateDevice, AccessStateDoor } from "./reducer.ts";
 import type { AccessTypedEvent, LOCATION_NOTIFICATION_MEMBERS } from "./events.ts";
 import { DEVICE_NOTIFICATION_MEMBERS, classifyPacket } from "./events.ts";
-import { DOORBELL_ID, DOOR_HUB, DOOR_MINI, DOOR_ULTRA, EAH_DOOR_GARAGE, EAH_ID, EAH_READER_ID, EAH_ROOT, FLOOR_2026, G2_MINI_ID, MINI_ID, READER_ID, ROOT_2026, UAH_ID,
-  ULTRA_ID, classify, documentWith, findPacket, withDuty } from "./capture.helpers.ts";
+import { DOORBELL_ID, DOOR_HUB, DOOR_MINI, DOOR_ULTRA, EAH_BINDINGS, EAH_DOOR_2, EAH_DOOR_FRONT, EAH_DOOR_GARAGE, EAH_DOOR_NORTHEAST, EAH_DOOR_NORTHWEST, EAH_ID,
+  EAH_READER_ID, EAH_ROOT, ELEVATOR_ID, FLOOR_2026, G2_MINI_ID, MINI_ID, READER_ID, ROOT_2026, UAH_ID, ULTRA_ID, captured, classify, documentWith, documentWithRoot,
+  elevatorHub, findPacket, gateHub, retrofitHub, withDuty } from "./capture.helpers.ts";
 import { accessBootstrap2026Fixture, accessBootstrapEahFixture, accessControllerInfoFixture } from "./topology.fixtures.ts";
 import { accessEventPacketsDoorStateFixture, accessEventPacketsFixture, accessEventPacketsTamperFixture } from "./events.fixtures.ts";
 import { accessOfficialDevicesFixture, accessOfficialDoorsFixture } from "../official/devices.fixtures.ts";
@@ -259,17 +260,54 @@ describe("applyBootstrap door-state seeding", () => {
     assert.equal(Object.is(again.doorStates, state.doorStates), true);
   });
 
-  test("gives a door whose hardware establishes nothing no entry at all", () => {
+  test("seeds each door an Enterprise hub's port binds from that port's own wiring, and no lock off its relays", () => {
 
-    /* The 2024 document is the whole taxonomy of silence in one real capture. Of its nine doors, exactly one is driven by a hub attached to it - and that hub sits
-     * alongside a reader, which is the everyday shape that has to keep deriving. The rest divide into doors whose only hardware is a reader, and doors driven by the
-     * Enterprise hub the building hosts directly, which serves no door in the document's own structure.
+    /* The 2024 document: one door driven by a UA Hub attached to it, beside a reader, and eight driven by the Enterprise hub the building hosts, each through the
+     * port binding naming it. Every port reports its wiring pair dark, so each of those doors seeds the disconnected reading off its own port, and none seeds a
+     * lock: the hub drives eight doors, and nothing has tied its relays to its locks - the front door's relay reads on in the capture and its door seeds no
+     * unlock. The garage door's own UA Hub drives that door alone, so it seeds its relay as it always has.
      */
     const eah = stateFrom(accessBootstrapEahFixture);
 
     assert.equal(eah.doors.size, 9);
-    assert.deepEqual([...eah.doorStates.keys()], [EAH_DOOR_GARAGE], "only the door with a hub of its own establishes anything");
     assert.deepEqual(eah.doorStates.get(EAH_DOOR_GARAGE), { "dps": "none", "dps_connected": false, "location_id": EAH_DOOR_GARAGE, "lock": "locked" });
+
+    for(const binding of EAH_BINDINGS) {
+
+      assert.deepEqual(eah.doorStates.get(binding.doorId), { "dps": "none", "dps_connected": false, "location_id": binding.doorId }, "door " + binding.doorId);
+    }
+
+    assert.equal(eah.doorStates.size, 9, "every door of the document has hardware establishing something");
+  });
+
+  test("seeds each door of a gate hub from its own sensor and seeds a retrofit hub's doors nothing", () => {
+
+    /* Stand-ins the building hosts beside the Enterprise hub, which gives up the ports binding their doors so each door has the one server the case is about.
+     * The gate's sensor reads closed and its pedestrian door's open; the retrofit hub reports no wiring and no duty, and its second port's relay reads on, so a
+     * lock read off a hub driving two doors would be the whole of that door's seed.
+     */
+    const taken = new Set([ EAH_DOOR_2, EAH_DOOR_FRONT, EAH_DOOR_NORTHEAST, EAH_DOOR_NORTHWEST ]);
+    const eah = captured(EAH_ID, accessBootstrapEahFixture);
+    const trimmed = documentWith(accessBootstrapEahFixture, { ...eah, "extensions": eah.extensions?.filter((port) => !taken.has(port.target_value ?? "")) });
+    const state = stateFrom(documentWithRoot(documentWithRoot(trimmed, gateHub()), retrofitHub()));
+
+    assert.deepEqual(state.doorStates.get(EAH_DOOR_FRONT), { "dps": "close", "dps_connected": true, "location_id": EAH_DOOR_FRONT });
+    assert.deepEqual(state.doorStates.get(EAH_DOOR_NORTHEAST), { "dps": "open", "dps_connected": true, "location_id": EAH_DOOR_NORTHEAST });
+    assert.equal(state.doorStates.has(EAH_DOOR_2), false, "the retrofit hub's first door establishes nothing");
+    assert.equal(state.doorStates.has(EAH_DOOR_NORTHWEST), false, "and nor does its second, whatever its relay reads");
+  });
+
+  test("seeds nothing from a hub that drives no door", () => {
+
+    // An elevator controller declares the hub capability, binds no port and stands at the building, so no door is its own and nothing it carries seeds one.
+    const plain = stateFrom(accessBootstrapEahFixture);
+    const state = stateFrom(documentWithRoot(accessBootstrapEahFixture, elevatorHub()));
+
+    assert.ok(state.devices.has(ELEVATOR_ID), "the elevator reaches the devices map");
+    assert.deepEqual(state.doorStates, plain.doorStates);
+  });
+
+  test("gives a door whose hardware establishes nothing no entry at all", () => {
 
     const readersOnly = structuredClone(accessBootstrap2026Fixture);
     const floor = present(readersOnly.floors?.[0], "the first floor");

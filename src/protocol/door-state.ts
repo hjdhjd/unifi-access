@@ -53,11 +53,11 @@ export type AccessDoorStateFacts =
   { dps: "none"; dps_connected: false; lock?: AccessDoorLockState } |
   { lock?: AccessDoorLockState };
 
-/* The terminals that position a door, which is what makes a device a candidate for speaking about one. A hub reports several terminals and only these two say
- * anything about where a door is: the door position sensor of the port a door is bound to, and the position sensor of the side door a UA Hub or a UA Gate drives.
- * Everything else a hub carries - its release and its two request terminals - is a button rather than a position, so the candidate rule below counts these alone.
+/* The terminal that positions a door, which is what makes a device a candidate for speaking about one. A hub reports several terminals and only the door position
+ * sensor says anything about where a door is. Everything else a hub carries - its release and its two request terminals - is a button rather than a position, so the
+ * candidate rule below counts this one alone.
  */
-const DOOR_POSITION_INPUTS: ReadonlySet<AccessTerminalInput> = new Set<AccessTerminalInput>([ "dps", "sideDps" ]);
+const DOOR_POSITION_INPUT: AccessTerminalInput = "dps";
 
 // The prefix a UA Hub duplicates its door-state facts onto the door's own extras under. The duplicated values are the same facts under a longer name, so the flag
 // reader falls back to them rather than treating them as a separate family.
@@ -75,10 +75,23 @@ export interface AccessDoorStateSource {
 }
 
 /**
+ * One device serving a door, as the derivation reads it.
+ *
+ * `device` is the record narrowed to the door it serves - a hub driving several doors carries the one port binding that names this door and none of its siblings -
+ * so every terminal read answers for this door alone. `soleDoor` is whether that hub drives this door and no other, which is what decides whether its lock relay is
+ * read at all.
+ */
+export interface AccessDoorServer {
+
+  readonly device: AccessDeviceConfig;
+  readonly soleDoor: boolean;
+}
+
+/**
  * Derive what a door's serving hardware says about it.
  *
- * The caller resolves which devices serve the door - the door's own device group is that membership - and passes them, because the protocol tier holds no topology
- * of its own to resolve it from.
+ * The caller resolves which devices serve the door - every record whose door scopes name it, each narrowed to that door - and passes them, because the protocol tier
+ * holds no topology of its own to resolve it from.
  *
  * **Position derives from the input flag under the family's proven polarity: `on` reads as closed and `off` as open.** A door position sensor is a contact whose
  * sense depends on how an installer wired and mounted it, so a deployment that inverts the contact would invert this reading; the controller's own door-state
@@ -86,27 +99,30 @@ export interface AccessDoorStateSource {
  * wiring at all, the port's duty selector is the wiring evidence, so a UA Ultra assigned to door-position duty derives its position from its input and one assigned
  * to request-to-exit duty derives the disconnected reading.
  *
+ * **The lock derives from a lock relay only on a hub that drives this door and no other.** That is the hardware the catalog's relay polarity was proven on - a UA
+ * Hub and a UA Hub Door Mini, read against the stream's own lock verdict, with the UA Ultra speaking the Mini's keys. A hub driving several doors speaks the same
+ * relay vocabulary port by port, and nothing has tied its readings to its locks, so its relays establish nothing and its doors derive their position alone.
+ *
  * Ambiguity is answered with silence rather than with a guess. Exactly one serving device carrying exactly one position terminal derives; anything else derives
- * nothing at all. A device carrying two position terminals is speaking for two doors and nothing here can tell which one this is; two devices each carrying one
- * leave no way to say which describes the door; and a door driven by hardware the building hosts directly has no serving device in its own group at all, so it
- * falls out as the no-candidate case rather than needing a rule of its own. Only a position terminal is counted, so a hub reporting a request to exit beside its
- * door position sensor is speaking about one door rather than two, and hardware carrying no position terminal at all - a reader alongside a hub, say - is not a
- * candidate and creates no ambiguity, so the ordinary door with a hub and its readers derives from the hub.
+ * nothing at all. A device carrying two position terminals is speaking for two doors and nothing here can tell which one this is; and two devices each carrying one
+ * leave no way to say which describes the door. Only a position terminal is counted, so a hub reporting a request to exit beside its door position sensor is
+ * speaking about one door rather than two, and hardware carrying no position terminal at all - a reader alongside a hub, say - is not a candidate and creates no
+ * ambiguity, so the ordinary door with a hub and its readers derives from the hub.
  *
  * @param door    - The door, read for the extras a UA Hub duplicates its facts onto.
- * @param devices - The devices serving that door.
+ * @param servers - The devices serving that door, each narrowed to it.
  *
  * @returns What the hardware established, with every member whose evidence is absent left out entirely. An empty object means the hardware said nothing readable.
  *
  * @category Protocol
  */
-export function deriveDoorState(door: AccessDoorStateSource, devices: readonly AccessDeviceConfig[]): AccessDoorStateFacts {
+export function deriveDoorState(door: AccessDoorStateSource, servers: readonly AccessDoorServer[]): AccessDoorStateFacts {
 
-  let candidate: { device: AccessDeviceConfig; family: AccessTerminalFamily } | undefined;
+  let candidate: { family: AccessTerminalFamily; server: AccessDoorServer } | undefined;
 
-  for(const device of devices) {
+  for(const server of servers) {
 
-    const families = terminalFamiliesOf(device).filter((family) => DOOR_POSITION_INPUTS.has(family.input));
+    const families = terminalFamiliesOf(server.device).filter((family) => family.input === DOOR_POSITION_INPUT);
 
     // One device speaking for two doors. Which door this is cannot be answered from the device record, so the whole derivation stops rather than picking.
     if(families.length > 1) {
@@ -127,7 +143,7 @@ export function deriveDoorState(door: AccessDoorStateSource, devices: readonly A
       return {};
     }
 
-    candidate = { device, family };
+    candidate = { family, server };
   }
 
   if(candidate === undefined) {
@@ -135,12 +151,12 @@ export function deriveDoorState(door: AccessDoorStateSource, devices: readonly A
     return {};
   }
 
-  const { device, family } = candidate;
+  const { family, server: { device, soleDoor } } = candidate;
 
   // The door's own extras, offered to every read as the second carrier of the hub's facts. A UA Hub copies its terminal rows onto the door under a longer name,
   // and the catalog's readers take that copy wherever the hub's own record is silent.
   const fallback = (key: string): AccessKnownJsonValue | undefined => door.extras?.[DOOR_EXTRAS_PREFIX + key];
-  const lock = (family.lockRelay === undefined) ? undefined : readTerminalKey(device, family.lockRelay, fallback);
+  const lock = ((family.lockRelay === undefined) || !soleDoor) ? undefined : readTerminalKey(device, family.lockRelay, fallback);
 
   // The lock half is independent of the position half: a family may prove one and say nothing about the other, and each is carried or omitted on its own evidence.
   const lockFacts = (lock === undefined) ? {} : { lock: lock ? "unlocked" as const : "locked" as const };

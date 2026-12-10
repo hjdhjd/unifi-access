@@ -1,31 +1,23 @@
 /* Copyright(C) 2019-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * port-bindings.test.ts: Unit tests for the port-binding reads. Every record here is a real one from a committed topology capture or the scrubbed excerpt of one
- * captured update below, varied only where the case needs it, so the selection and the bindings it yields are exercised against the extension lists a controller
- * actually issues; and every absence assertion asks whether the member is there at all rather than comparing it to undefined, because absent and present-but-undefined
- * are what the record shape keeps apart.
+ * port-bindings.test.ts: Unit tests for the port-binding reads and the door scopes read from them. Every record here is a real one from a committed topology capture,
+ * the scrubbed excerpt of one captured UA Gate update, or a stand-in built from them, varied only where the case needs it, so the selection and the bindings it yields
+ * are exercised against the extension lists a controller actually issues; and every absence assertion asks whether the member is there at all rather than comparing
+ * it to undefined, because absent and present-but-undefined are what the record shape keeps apart.
  */
-import { EAH_BINDINGS, EAH_ID, READER_ID, UAH_ID, ULTRA_BINDING, ULTRA_ID, captured } from "./capture.helpers.ts";
+import { DOOR_HUB, DOOR_ULTRA, EAH_BINDINGS, EAH_DOOR_FRONT, EAH_DOOR_NORTHEAST, EAH_ID, EAH_ROOT, GATE_EXTENSIONS, READER_ID, UAH_ID, ULTRA_BINDING, ULTRA_ID,
+  captured, elevatorHub } from "./capture.helpers.ts";
 import { describe, test } from "node:test";
-import { firstPortBinding, portExtensionsOf, readPortBindings } from "./port-bindings.ts";
+import { firstPortBinding, hubDoorScopes, portExtensionsOf, readPortBindings, scopedRecord } from "./port-bindings.ts";
 import type { AccessDeviceConfig } from "../types/index.ts";
 import type { AccessPortBindingSource } from "./port-bindings.ts";
 import { accessBootstrapEahFixture } from "./topology.fixtures.ts";
 import assert from "node:assert/strict";
 import { expectAt } from "homebridge-plugin-utils/testing";
 
-/* The port extensions of one captured UA Gate update, reduced to the rows the keys are read from, every identity a stand-in. The first port names its relay before its
- * sensor and the second the other way round, as the controller delivered them, so a read going by position would fail here.
- */
-const GATE_DOOR_1 = "00000000-0000-0000-0000-000000000090";
-const GATE_DOOR_2 = "00000000-0000-0000-0000-000000000091";
-const GATE_EXTENSIONS = [
-
-  { "extension_name": "port_setting", "source_id": "port1", "target_config": [ { "config_key": "relay_key", "config_value": "output_oper1_relay" },
-    { "config_key": "dps_key", "config_value": "input_gate_dps" } ], "target_name": "Test Name 90", "target_value": GATE_DOOR_1 },
-  { "extension_name": "port_setting", "source_id": "port2", "target_config": [ { "config_key": "dps_key", "config_value": "input_door_dps" },
-    { "config_key": "relay_key", "config_value": "output_door_lock_relay" } ], "target_name": "Test Name 91", "target_value": GATE_DOOR_2 }
-];
+// The doors the gate excerpt binds, named for the rows that read them.
+const GATE_DOOR_1 = EAH_DOOR_FRONT;
+const GATE_DOOR_2 = EAH_DOOR_NORTHEAST;
 
 describe("the relay and door-position keys", () => {
 
@@ -178,5 +170,96 @@ describe("portExtensionsOf", () => {
 
     assert.deepEqual([...portExtensionsOf(mixed)], ultra.extensions, "the pairing is not a port binding, so the selection passes it over");
     assert.deepEqual(readPortBindings(mixed), [ULTRA_BINDING], "and the bindings read answers the one port the record does bind");
+  });
+});
+
+describe("hubDoorScopes", () => {
+
+  // The doors the scopes are read against: the two documents' doors together, which is every door a captured record stands at or binds.
+  const doors = new Set([ DOOR_HUB, DOOR_ULTRA, ...EAH_BINDINGS.map((binding) => binding.doorId) ]);
+
+  test("answers one scope per door an Enterprise hub's ports bind, each carrying its binding, its port's identity and the hub's own", () => {
+
+    const eah = captured(EAH_ID, accessBootstrapEahFixture);
+    const scopes = [...hubDoorScopes(eah, doors)];
+
+    assert.deepEqual(scopes.map((scope) => scope.binding), EAH_BINDINGS, "in the order the controller delivered the bindings");
+    assert.deepEqual(scopes.map((scope) => scope.extensionId), eah.extensions?.map((extension) => extension.unique_id));
+    assert.ok(scopes.every((scope) => (scope.hubId === EAH_ID) && (scope.doorId === scope.binding?.doorId)), "every door is driven by the hub's own hardware");
+  });
+
+  test("answers a single-door hub's binding where it binds a port, and its own location where it binds none", () => {
+
+    assert.deepEqual([...hubDoorScopes(captured(ULTRA_ID), doors)], [{ binding: ULTRA_BINDING, doorId: DOOR_ULTRA,
+      extensionId: captured(ULTRA_ID).extensions?.[0]?.unique_id, hubId: ULTRA_ID }]);
+
+    const placed = expectAt([...hubDoorScopes(captured(UAH_ID), doors)], 0, "the UA Hub's scope");
+
+    assert.deepEqual(placed, { doorId: DOOR_HUB, hubId: UAH_ID });
+    assert.equal(Object.hasOwn(placed, "binding"), false, "a door that is the record's own location carries no binding");
+    assert.equal(Object.hasOwn(placed, "extensionId"), false, "and no extension identity");
+  });
+
+  test("reads the door test for a record's own location alone", () => {
+
+    // The Ultra's binding is its door whatever the door set holds, while a hub binding no port drives its location only where the state holds that location as a door.
+    assert.equal([...hubDoorScopes(captured(ULTRA_ID), new Set<string>())].length, 1, "a binding names its door whatever the door set holds");
+    assert.deepEqual([...hubDoorScopes(captured(UAH_ID), new Set<string>())], [], "a location the state holds no door for is no door");
+    assert.deepEqual([...hubDoorScopes(elevatorHub(), new Set([DOOR_HUB]))], [], "and the building an elevator stands at is not one");
+    assert.equal(elevatorHub().location_id, EAH_ROOT);
+  });
+
+  test("makes one scope of two ports bound to one door, the first binding being that door's", () => {
+
+    const eah = captured(EAH_ID, accessBootstrapEahFixture);
+    const [ first, second ] = eah.extensions ?? [];
+
+    assert.ok(first && second, "the capture should carry the Enterprise hub's port extensions");
+
+    const doubled = { ...eah, "extensions": [ first, { ...second, "target_value": first.target_value } ] };
+    const scopes = [...hubDoorScopes(doubled, doors)];
+
+    assert.equal(scopes.length, 1);
+    assert.equal(scopes[0]?.extensionId, first.unique_id, "the first port to bind the door is the door's scope");
+  });
+
+  test("makes no scope of a port binding no door", () => {
+
+    const eah = captured(EAH_ID, accessBootstrapEahFixture);
+    const [first] = eah.extensions ?? [];
+
+    assert.ok(first, "the capture should carry the Enterprise hub's port extensions");
+
+    const { target_value: _targetValue, ...unbound } = first;
+
+    assert.deepEqual([...hubDoorScopes({ ...eah, "extensions": [unbound] }, doors)], [], "a hub at the building whose only port binds nothing drives no door");
+    assert.deepEqual([...hubDoorScopes({ ...eah, "extensions": [unbound], "location_id": DOOR_HUB }, doors)], [{ doorId: DOOR_HUB, hubId: EAH_ID }],
+      "while one standing at a door drives that door, as a hub binding no port does");
+  });
+});
+
+describe("scopedRecord", () => {
+
+  test("narrows a multi-door record to the one port extension that binds a door", () => {
+
+    const eah = captured(EAH_ID, accessBootstrapEahFixture);
+    const [ , second ] = [...hubDoorScopes(eah, new Set<string>())];
+
+    assert.ok(second, "the Enterprise hub binds a second door");
+
+    const narrowed = scopedRecord(eah, second);
+
+    assert.deepEqual(narrowed.extensions, eah.extensions?.filter((extension) => extension.unique_id === second.extensionId));
+    assert.deepEqual(readPortBindings(narrowed), [second.binding], "so the record's own bindings read that door alone");
+    assert.equal(eah.extensions?.length, EAH_BINDINGS.length, "and the record it was narrowed from keeps every port");
+  });
+
+  test("answers a record driving its own location as itself", () => {
+
+    const hub = captured(UAH_ID);
+    const [placed] = [...hubDoorScopes(hub, new Set([DOOR_HUB]))];
+
+    assert.ok(placed, "the UA Hub drives its own location");
+    assert.equal(Object.is(scopedRecord(hub, placed), hub), true);
   });
 });

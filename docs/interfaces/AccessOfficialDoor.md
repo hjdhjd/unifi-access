@@ -22,8 +22,8 @@ Live-verified.
 
 | Property | Modifier | Type |
 | ------ | ------ | ------ |
-| <a id="door_lock_relay_status"></a> `door_lock_relay_status` | `readonly` | \| `string` & \{ \} \| `"lock"` \| `"unlock"` |
-| <a id="door_position_status"></a> `door_position_status` | `readonly` | \| `string` & \{ \} \| `"close"` \| `"none"` \| `"open"` \| `null` |
+| <a id="door_lock_relay_status"></a> `door_lock_relay_status` | `readonly` | \| `"lock"` \| `"unlock"` \| `string` & \{ \} |
+| <a id="door_position_status"></a> `door_position_status` | `readonly` | \| `"close"` \| `"none"` \| `"open"` \| `string` & \{ \} \| `null` |
 | <a id="extras"></a> `extras?` | `readonly` | `Readonly`\<`Record`\<`string`, `AccessKnownJsonValue`\>\> |
 | <a id="floor_id"></a> `floor_id` | `readonly` | `string` |
 | <a id="full_name"></a> `full_name` | `readonly` | `string` |

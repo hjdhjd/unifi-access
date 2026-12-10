@@ -5,7 +5,8 @@
  * is there at all rather than comparing it to undefined - the facts union's arms are told apart by which keys they carry.
  */
 import { ACCESS_TERMINAL_INPUTS, readTerminalFlag, readTerminalInput, readTerminalKey, terminalFamiliesOf } from "./terminal-inputs.ts";
-import { EAH_ID, MINI_ID, READER_ID, UAH_ID, ULTRA_ID, captured, documentWith, withDuty, withFlags } from "./capture.helpers.ts";
+import { EAH_ID, GATE_EXTENSIONS, GATE_ID, GATE_PORT_1, GATE_PORT_2, MINI_ID, READER_ID, RETROFIT_PORT_2, UAH_ID, ULTRA_ID, captured, documentWith, elevatorHub, gateHub,
+  retrofitHub, withDuty, withFlags } from "./capture.helpers.ts";
 import { accessBootstrap2026Fixture, accessBootstrapEahFixture } from "./topology.fixtures.ts";
 import { describe, test } from "node:test";
 import type { AccessDeviceConfig } from "../types/index.ts";
@@ -39,7 +40,7 @@ describe("the terminal vocabulary", () => {
 
   test("names every terminal a hub reports, in the order a listing renders them", () => {
 
-    assert.deepEqual([...ACCESS_TERMINAL_INPUTS], [ "dps", "rel", "ren", "rex", "sideDps" ]);
+    assert.deepEqual([...ACCESS_TERMINAL_INPUTS], [ "dps", "rel", "ren", "rex" ]);
   });
 
   test("establishes nothing at all for hardware that carries no terminals", () => {
@@ -65,10 +66,13 @@ describe("readTerminalInput against the captures as they stand", () => {
     }
   });
 
-  test("says nothing about a side door the UA Hub does not report", () => {
+  test("reads a pedestrian door's sensor as a position sensor on a record binding no port", () => {
 
-    // The side door's keys come from field reports rather than from any capture in hand, so a captured hub that carries none of them establishes neither verdict.
-    assert.deepEqual(readTerminalInput(captured(UAH_ID), "sideDps"), {});
+    // The gate hub's door sensor is a door's position sensor whatever door it serves, so a record carrying it and nothing to bind it reads it as `dps`, on the
+    // same wiring-pair rule as every other position sensor.
+    const door = withFlags(UAH_ID, { "input_door_dps": "on", "wiring_state_door-dps-neg": "on", "wiring_state_door-dps-pos": "on" });
+
+    assert.deepEqual(readTerminalInput(door, "dps"), { "state": true, "wired": true });
   });
 
   test("reads a UA Hub Door Mini's two terminals under port one, and nothing it does not carry", () => {
@@ -202,6 +206,64 @@ describe("the port rule", () => {
     const first = raise(synthesizedPort("port1"), [ "input_d1_button", "input_d3_button", "wiring_state_d3-button-neg", "wiring_state_d3-button-pos" ]);
 
     assert.deepEqual(readTerminalInput(first, "rex"), { "wired": false }, "the first port's own pair is still dark, whatever the third port's reads");
+  });
+});
+
+describe("the port binding rule", () => {
+
+  // A stand-in hub narrowed to one of its port extensions, the shape a door of a multi-door hub is read in on its own.
+  const narrowed = (device: AccessDeviceConfig, extensionId: string): AccessDeviceConfig => ({ ...device,
+    "extensions": device.extensions?.filter((extension) => extension.unique_id === extensionId) });
+
+  test("reads each door of a gate from the sensor its own binding names, and never its sibling's", () => {
+
+    // The gate's sensor reads closed and the pedestrian door's open, so a door that took its sibling's sensor would answer the other position.
+    assert.deepEqual(readTerminalInput(narrowed(gateHub(), GATE_PORT_1), "dps"), { "state": true, "wired": true });
+    assert.deepEqual(readTerminalInput(narrowed(gateHub(), GATE_PORT_2), "dps"), { "state": false, "wired": true });
+    assert.deepEqual(terminalFamiliesOf(narrowed(gateHub(), GATE_PORT_2)).map((family) => family.key), ["input_door_dps"],
+      "the pedestrian door speaks its own sensor alone, its relay key naming no family the catalog speaks");
+  });
+
+  test("selects nothing for a relay key no catalog family speaks, and the family a relay key names where one does", () => {
+
+    const [gate] = GATE_EXTENSIONS;
+
+    assert.ok(gate, "the excerpt should carry its gate port");
+
+    // The gate's port bound through its relay key alone, on a record carrying that relay's row, so a family the key names is a family the record carries.
+    const relayOnly = (relay: string): AccessDeviceConfig => {
+
+      const device = gateHub();
+
+      return { ...device, "configs": [ ...device.configs, { "device_id": GATE_ID, "key": relay, "tag": "hub_action", "value": "off" } ],
+        "extensions": [{ ...gate, "target_config": [{ "config_key": "relay_key", "config_tag": "device_setting", "config_value": relay }] }] };
+    };
+
+    assert.deepEqual(terminalFamiliesOf(relayOnly("output_oper1_relay")), [], "the gate's operator relay is unread");
+    assert.deepEqual(terminalFamiliesOf(relayOnly("output_d1_lock_relay")).map((family) => family.key), ["input_d1_dps"],
+      "a numbered lock relay names the numbered port's position family");
+  });
+
+  test("selects a port's numbered families where its binding names neither key", () => {
+
+    const second = narrowed(retrofitHub(), RETROFIT_PORT_2);
+
+    assert.deepEqual(terminalFamiliesOf(second).map((family) => family.key), [ "input_d2_dps", "input_d2_button" ]);
+    assert.deepEqual(readTerminalInput(second, "dps"), {}, "and the retrofit hub reports no wiring pair and no duty, so its sensor establishes nothing");
+  });
+
+  test("answers nothing for a whole multi-door record, whose doors each speak a position sensor", () => {
+
+    // Every port's families together, and nothing on the record saying which door a caller means, so the read is silent rather than a pick of one door.
+    assert.deepEqual(readTerminalInput(gateHub(), "dps"), {});
+    assert.deepEqual(readTerminalInput(retrofitHub(), "dps"), {});
+    assert.deepEqual(terminalFamiliesOf(gateHub()).map((family) => family.key), [ "input_gate_dps", "input_door_dps" ]);
+  });
+
+  test("keeps the fixed families on a record binding no port", () => {
+
+    assert.deepEqual(terminalFamiliesOf(captured(UAH_ID)).map((family) => family.key), [ "input_state_dps", "input_state_rel", "input_state_ren", "input_state_rex" ]);
+    assert.deepEqual(terminalFamiliesOf(elevatorHub()), [], "and a hub carrying none of the catalog's keys speaks none of them");
   });
 });
 

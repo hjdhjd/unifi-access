@@ -737,7 +737,7 @@ the door reads are. A per-port handle of a multi-port hub answers for its own po
 
 | Parameter | Type | Description |
 | ------ | ------ | ------ |
-| `input` | `"dps"` \| `"rel"` \| `"ren"` \| `"rex"` \| `"sideDps"` | Which terminal to read. |
+| `input` | `"dps"` \| `"rel"` \| `"ren"` \| `"rex"` | Which terminal to read. |
 
 #### Returns
 

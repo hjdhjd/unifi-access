@@ -9,7 +9,7 @@
  * wire round trip. Writing that once here is what keeps each suite down to the concern its name states.
  */
 import type { AccessBootstrapConfig, AccessDeviceConfig, AccessEventPacket } from "../types/index.ts";
-import { DOORBELL_ID, UAH_ID } from "../protocol/capture.helpers.ts";
+import { DOORBELL_ID, UAH_ID, documentWithRoot } from "../protocol/capture.helpers.ts";
 import { TestClock, present, silentLog } from "homebridge-plugin-utils/testing";
 import type { AccessDeviceContext } from "./context.ts";
 import { AccessDeviceRegistry } from "./registry.ts";
@@ -32,9 +32,8 @@ export function cameraBootstrap(): AccessBootstrapConfig {
 
   const packet = present(accessEventPacketsFixture.find((candidate) => (candidate.event === "access.data.device.update") &&
     (candidate.data?.["unique_id"] === DOORBELL_ID)), "the camera-class record's device-update packet");
-  const record = present(structuredClone(packet.data), "the camera-class record");
 
-  return { ...structuredClone(accessBootstrap2026Fixture), "device_groups": [[record as AccessDeviceConfig]] };
+  return documentWithRoot(accessBootstrap2026Fixture, present(packet.data, "the camera-class record") as AccessDeviceConfig);
 }
 
 /* The controller's own envelopes, taken from the live capture of 2026-09-16: a success as its information endpoint answered one, with the document reduced to an

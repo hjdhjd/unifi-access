@@ -21,4 +21,4 @@ the reference's integer code for it: 1 `UPCOMING`, 2 `VISITED`, 3 `VISITING`, 4 
 | <a id="keyword"></a> `keyword?` | `string` | - |
 | <a id="pagenum"></a> `pageNum?` | `number` | [`AccessOfficialPageOptions`](AccessOfficialPageOptions.md).[`pageNum`](AccessOfficialPageOptions.md#pagenum) |
 | <a id="pagesize"></a> `pageSize?` | `number` | [`AccessOfficialPageOptions`](AccessOfficialPageOptions.md).[`pageSize`](AccessOfficialPageOptions.md#pagesize) |
-| <a id="status"></a> `status?` | `1` \| `5` \| `6` \| `2` \| `4` \| `3` | - |
+| <a id="status"></a> `status?` | `1` \| `4` \| `2` \| `5` \| `6` \| `3` | - |

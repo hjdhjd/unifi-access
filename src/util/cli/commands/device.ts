@@ -454,9 +454,9 @@ const STATE_USAGE = [
   "census carries no configuration rows, and a device whose tampering alert is switched off in the Access console reads that way too, because its hardware",
   "then reports no tamper input. A device whose hardware cannot detect tampering carries no tamper reading at all.",
   "",
-  "A hub's terminals are listed by name - dps, rel, ren, rex, and side dps - each reading \"on\" or \"off\" where the hardware reports something wired to it and",
-  "a reading established, \"unreported\" where it reports something wired but no reading has been established, and \"unwired\" where it reports nothing wired.",
-  "A terminal the hardware says nothing about at all is not listed, and a device that is not a hub lists none.",
+  "A hub's terminals are listed by name - dps, rel, ren and rex - each reading \"on\" or \"off\" where the hardware reports something wired to it and a reading",
+  "established, \"unreported\" where it reports something wired but no reading has been established, and \"unwired\" where it reports nothing wired. A terminal",
+  "the hardware says nothing about at all is not listed, and a device that is not a hub lists none.",
   "",
   "A hub's port bindings follow its terminals, each as the bound door's name (or its id where the controller gave no name) and the port where the record",
   "names one. A hub whose ports bind no door lists none.",
@@ -546,9 +546,9 @@ function describeTamper(state: boolean | undefined): string {
   }
 }
 
-// How each terminal is named on the default form. The spellings are the operator's rather than the vocabulary's, which is why the side door's position sensor
-// reads as two words where the library's own name for it is one.
-const TERMINAL_LABELS = { dps: "dps", rel: "rel", ren: "ren", rex: "rex", sideDps: "side dps" } satisfies Record<AccessTerminalInput, string>;
+// How each terminal is named on the default form. The spellings are the operator's rather than the vocabulary's, and the table is held to the vocabulary, so a
+// terminal the library comes to report cannot reach a listing without a label of its own.
+const TERMINAL_LABELS = { dps: "dps", rel: "rel", ren: "ren", rex: "rex" } satisfies Record<AccessTerminalInput, string>;
 
 // How one terminal reads on the default form. A terminal in service whose reading has not been established is spelled out for the reason the tamper reading's
 // own unestablished case is: "nothing has said" is a different answer from "nothing is there", and a blank would read as the second.

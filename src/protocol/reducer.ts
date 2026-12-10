@@ -26,6 +26,8 @@
  */
 import type { AccessBootstrapConfig, AccessControllerConfig, AccessDeviceConfig, AccessDeviceEntryConfig, AccessDoorConfig, AccessDoorStateEntry,
   AccessFloorConfig, AccessKnownJsonValue, Nullable, OmitMembers } from "../types/index.ts";
+import { hubDoorScopes, scopedRecord } from "./port-bindings.ts";
+import type { AccessDoorServer } from "./door-state.ts";
 import type { AccessTypedEvent } from "./events.ts";
 import { assertNever } from "../errors.ts";
 import { deriveDoorState } from "./door-state.ts";
@@ -245,12 +247,9 @@ export function applyBootstrap(state: AccessState, bootstrap: AccessBootstrapCon
   const nextDevices: AccessDeviceConfig[] = [];
   const nextDoors: AccessStateDoor[] = [];
   const nextFloors: AccessStateFloor[] = [];
-  // Which hardware serves which door, kept only for the seed below. The flattened devices map loses this, because it is keyed by device and a device's own record
-  // carries the door it was attached to when that record was issued rather than the current binding.
-  const servingDevices = new Map<string, AccessDeviceConfig[]>();
 
-  // Hardware the building hosts directly, rather than through one of its doors. It serves no door in the document's own structure, which is what leaves the doors it
-  // drives with nothing for the seed to read - their association is synthesized a tier above this one.
+  // Hardware the building hosts directly, rather than through one of its doors. It serves no door in the document's own structure, and the doors it drives are the
+  // ones its port bindings name, which is what the seed below reads.
   flattenDeviceGroups(bootstrap.device_groups, nextDevices);
 
   for(const floor of (bootstrap.floors ?? [])) {
@@ -262,16 +261,9 @@ export function applyBootstrap(state: AccessState, bootstrap: AccessBootstrapCon
     for(const door of (doors ?? [])) {
 
       const { device_groups: doorDeviceGroups, ...storedDoor } = door;
-      const doorDevices: AccessDeviceConfig[] = [];
 
       nextDoors.push(storedDoor);
-      flattenDeviceGroups(doorDeviceGroups, doorDevices);
-      servingDevices.set(storedDoor.unique_id, doorDevices);
-
-      for(const device of doorDevices) {
-
-        nextDevices.push(device);
-      }
+      flattenDeviceGroups(doorDeviceGroups, nextDevices);
     }
   }
 
@@ -283,7 +275,7 @@ export function applyBootstrap(state: AccessState, bootstrap: AccessBootstrapCon
   const doors = reconcileMap(state.doors, nextDoors);
   const nextRoot = ((state.root !== null) && isDeepStrictEqual(state.root, storedRoot)) ? state.root : storedRoot;
   const reconciledFloors = reconcileMap(state.floors, nextFloors);
-  const doorStates = seedDoorStates(pruneAbsent(state.doorStates, doors), doors, servingDevices);
+  const doorStates = seedDoorStates(pruneAbsent(state.doorStates, doors), doors, nextDevices);
 
   // Whole-state reference reuse. When every collection and the root each kept their prior reference, nothing drifted anywhere, so we hand back the state object
   // itself and a consumer comparing states by identity sees the refresh as the no-op it was.
@@ -603,12 +595,39 @@ function pruneAbsent<T>(existing: ReadonlyMap<string, T>, census: ReadonlyMap<st
  * interpretation of hardware flags, and the derivation's job is only to give a door that has said nothing yet something honest to show. That is what makes running
  * this on every refresh harmless as well as useful: once a door has reported, this never touches it again.
  *
+ * Which hardware serves a door is what each record's door scopes say, read through the one rule the protocol tier states for it: a door a port binding names is
+ * served by the hub that binds it, narrowed to that port, wherever the document places the hub, and a door that is a record's own location is served by that
+ * record. Every record is walked rather than the hubs alone, because a door's own group in the document holds its readers as well, and a reader carries no
+ * position terminal and so serves as no candidate. A hub driving several doors is passed to the derivation as such, which reads no lock relay off it.
+ *
  * A door whose hardware establishes nothing readable gets no entry at all rather than an empty one, because an entry that states nothing is indistinguishable from
  * a door that reported nothing while claiming to be a report. Reference stability follows the same discipline as every other collection here: the map is copied on
  * the first genuine addition and handed back untouched when there was none, which is the ordinary case on every refresh after the first.
  */
 function seedDoorStates(existing: ReadonlyMap<string, AccessDoorStateEntry>, doors: ReadonlyMap<string, AccessStateDoor>,
-  servingDevices: ReadonlyMap<string, AccessDeviceConfig[]>): ReadonlyMap<string, AccessDoorStateEntry> {
+  devices: readonly AccessDeviceConfig[]): ReadonlyMap<string, AccessDoorStateEntry> {
+
+  const servers = new Map<string, AccessDoorServer[]>();
+
+  for(const device of devices) {
+
+    const scopes = [...hubDoorScopes(device, doors)];
+
+    for(const scope of scopes) {
+
+      const server = { device: scopedRecord(device, scope), soleDoor: scopes.length === 1 };
+      const serving = servers.get(scope.doorId);
+
+      if(serving === undefined) {
+
+        servers.set(scope.doorId, [server]);
+
+        continue;
+      }
+
+      serving.push(server);
+    }
+  }
 
   let next: Map<string, AccessDoorStateEntry> | null = null;
 
@@ -619,7 +638,7 @@ function seedDoorStates(existing: ReadonlyMap<string, AccessDoorStateEntry>, doo
       continue;
     }
 
-    const facts = deriveDoorState(door, servingDevices.get(id) ?? []);
+    const facts = deriveDoorState(door, servers.get(id) ?? []);
 
     if(Object.keys(facts).length === 0) {
 

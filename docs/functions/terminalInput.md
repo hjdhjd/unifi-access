@@ -48,7 +48,7 @@ contact reads `on` depends on how an installer wired and mounted it, exactly as 
 | Parameter | Type | Description |
 | ------ | ------ | ------ |
 | `device` | [`AccessStateDevice`](../type-aliases/AccessStateDevice.md) | Any device configuration record (only its configuration rows, its extensions, and its port identity are read). |
-| `input` | `"dps"` \| `"rel"` \| `"ren"` \| `"rex"` \| `"sideDps"` | Which terminal to read, from [ACCESS\_TERMINAL\_INPUTS](../variables/ACCESS_TERMINAL_INPUTS.md). |
+| `input` | `"dps"` \| `"rel"` \| `"ren"` \| `"rex"` | Which terminal to read, from [ACCESS\_TERMINAL\_INPUTS](../variables/ACCESS_TERMINAL_INPUTS.md). |
 
 ## Returns
 

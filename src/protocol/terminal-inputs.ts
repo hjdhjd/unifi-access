@@ -20,11 +20,14 @@
  * @module AccessTerminalInputs
  */
 import type { AccessDeviceEntryConfig, AccessKnownJsonValue } from "../types/index.ts";
-import { portExtensionsOf, rowValueOf } from "./port-bindings.ts";
+import type { AccessPortBinding, AccessPortBindingSource } from "./port-bindings.ts";
+import { portExtensionsOf, readPortBindings, rowValueOf } from "./port-bindings.ts";
 
 /**
- * Every terminal a hub reports about: `dps` the door position sensor, `rel` the remote release, `ren` the request to enter, `rex` the request to exit, and
- * `sideDps` the position sensor of the side door a UA Hub or a UA Gate drives.
+ * Every terminal a hub reports about: `dps` the door position sensor, `rel` the remote release, `ren` the request to enter, and `rex` the request to exit.
+ *
+ * A position sensor is one terminal whichever door it serves. A UA Gate hub's gate and its pedestrian door each have their own, and each is that door's `dps`,
+ * read on the door the port binding names rather than told apart by a name of its own.
  *
  * The names are this library's own rather than the wire's. The controller spells one terminal differently on each hardware family - a UA Hub's position input is
  * `input_state_dps` where a UA Hub Door Mini's is `input_d1_dps` - so a vocabulary keyed on wire spellings would hand every consumer the same per-model table this
@@ -32,7 +35,7 @@ import { portExtensionsOf, rowValueOf } from "./port-bindings.ts";
  *
  * @category Protocol
  */
-export const ACCESS_TERMINAL_INPUTS = [ "dps", "rel", "ren", "rex", "sideDps" ] as const;
+export const ACCESS_TERMINAL_INPUTS = [ "dps", "rel", "ren", "rex" ] as const;
 
 /** One terminal of {@link ACCESS_TERMINAL_INPUTS}. */
 export type AccessTerminalInput = (typeof ACCESS_TERMINAL_INPUTS)[number];
@@ -59,20 +62,16 @@ export type AccessTerminalInputFacts = { state?: boolean; wired: true } | { wire
  *
  * Declared structurally rather than as the stored device record, so this module depends on exactly the members it consults and takes no type edge to the reducer.
  * Each member serves one read. `configs` carries every flag, the row array being where the controller keeps a wiring pair and the reading it qualifies alike;
- * `extensions` carries the port's duty selector on a whole hub record; and `source_id` names the port a synthesized per-port record stands for. The wire record
- * declares `source_id` at its top level because the access-point expansion spreads a port's extension onto the record it synthesizes, so the stored record carries
- * it as declared surface rather than through an index signature. Both the wire's device record and the reducer's stored form satisfy this.
+ * `extensions` carries the port bindings that choose which families a record speaks, and the port's duty selector; and `source_id` names the port a synthesized
+ * per-port record stands for. The wire record declares `source_id` at its top level because the access-point expansion spreads a port's extension onto the record
+ * it synthesizes, so the stored record carries it as declared surface rather than through an index signature. Both the wire's device record and the reducer's
+ * stored form satisfy this.
  *
  * @category Protocol
  */
-export interface AccessTerminalSource {
+export interface AccessTerminalSource extends AccessPortBindingSource {
 
   readonly configs?: readonly AccessDeviceEntryConfig[];
-  readonly extensions?: readonly {
-
-    readonly extension_name: string;
-    readonly target_config: readonly { readonly config_key: string; readonly config_value: boolean | number | string }[];
-  }[];
   readonly source_id?: string;
 }
 
@@ -102,18 +101,21 @@ export interface AccessTerminalFamily {
  *   controller: the Mini's input toggled through a full reed cycle in step with the stream's own verdict, and the lock relay flipped exactly as the stream reported
  *   the lock. The Ultra carries the same two keys and no wiring pair whatsoever, proven present-and-absent respectively in the same session while the door was
  *   wired and reporting.
- * - The UA Hub's main door. Position inversion field-proven at consumer scale by this library's own earlier consumers; lock relay capture-proven 2026-08-16 on the
- *   same live controller. A UA Hub duplicates these three facts onto its door's extras under a `uah-` prefix, which the door-state module accepts as the same facts.
- * - The UA Hub's side door and the UA Gate hub. Field-derived from consumer reports rather than from a committed capture - no sampled topology includes gate
- *   hardware - so they are marked as such here and carry no lock relay: a UA Gate owner's captured record names a relay key that nothing here interprets, and no
- *   report establishes how such a relay reads.
+ * - The UA Hub's door. Position inversion field-proven at consumer scale by this library's own earlier consumers; lock relay capture-proven 2026-08-16 on the same
+ *   live controller. A UA Hub duplicates these three facts onto its door's extras under a `uah-` prefix, which the door-state module accepts as the same facts.
+ * - The UA Gate hub's two position sensors, the gate's and its pedestrian door's, each the `dps` of the door its port is bound to. Field-derived from consumer
+ *   reports and the controller's own device definitions rather than from a committed capture - no sampled topology includes gate hardware - so they carry no lock
+ *   relay: a UA Gate owner's captured record names the gate's operator relay and the door's lock relay under each port's `relay_key`, and no report establishes
+ *   how either reads.
  * - The UA Hub's remote release, request to enter, and request to exit. Every one of these keys is present on both captured UA Hub units, with every reading and
  *   every pair member reading `off`, so the keys themselves are capture-established while the `on` reading of these three has never been captured - an honest limit
  *   the reads below inherit.
  * - The UA Ultra's duty selector, captured reading `dps` on live hardware. Its other value is field-reported by this library's own earlier consumers, which read
  *   this same selector to decide which duty an Ultra's one input terminal was serving.
  * - The Enterprise Access Hub's ports. Every port's rows and every port's extension are in the capture, and the port index is what the parallel numbering of the
- *   extension's `source_id` and the row keys establishes; no reading of any of them has been observed as anything but `off`.
+ *   extension's `source_id` and the row keys establishes. Its lock relays read both ways in the capture - the fifth port's reads `on` and the rest `off` - and
+ *   nothing has tied either reading to the lock's condition on that hardware, which is why the door-state derivation reads a lock relay only on a hub driving one
+ *   door.
  *
  * The wiring keys are LIVE CIRCUIT DETECTION rather than static configuration. The controller updates them as circuits appear and vanish, proven in the
  * disconnection direction on 2026-08-16: pulling a door's sensor flipped both of its wiring keys from on to off in the topology, and the notification stream
@@ -124,10 +126,10 @@ const FIXED_FAMILIES: readonly AccessTerminalFamily[] = [
 
   { input: "dps", key: "input_state_dps", lockRelay: "input_state_rly-lock_dry", wiring: [ "wiring_state_dps-neg", "wiring_state_dps-pos" ] },
   { input: "dps", key: "input_gate_dps", wiring: [ "wiring_state_gate-dps-neg", "wiring_state_gate-dps-pos" ] },
+  { input: "dps", key: "input_door_dps", wiring: [ "wiring_state_door-dps-neg", "wiring_state_door-dps-pos" ] },
   { input: "rel", key: "input_state_rel", wiring: [ "wiring_state_rel-neg", "wiring_state_rel-pos" ] },
   { input: "ren", key: "input_state_ren", wiring: [ "wiring_state_ren-neg", "wiring_state_ren-pos" ] },
-  { input: "rex", key: "input_state_rex", wiring: [ "wiring_state_rex-neg", "wiring_state_rex-pos" ] },
-  { input: "sideDps", key: "input_door_dps", wiring: [ "wiring_state_door-dps-neg", "wiring_state_door-dps-pos" ] }
+  { input: "rex", key: "input_state_rex", wiring: [ "wiring_state_rex-neg", "wiring_state_rex-pos" ] }
 ];
 
 /* The two families a numbered door port speaks, built from the port's own decimal index: its door position sensor with the lock relay beside it, and the request to
@@ -210,16 +212,58 @@ function portsOf(device: AccessTerminalSource): readonly number[] {
   return [...ports].sort((first, second) => first - second);
 }
 
-/* The families a record is judged against: the fixed ones every time, plus the port families of exactly the port the record identifies itself as, or of every port
- * its rows spell where it identifies none. That is what makes a synthesized port answer for its own port alone while a whole multi-port hub speaks all of them and
- * meets the ambiguity rule below.
+// The numbered families a row key belongs to, read off the port index the key spells. A key outside the numbered vocabulary belongs to none of them.
+function numberedFamiliesOf(key: string): readonly AccessTerminalFamily[] {
+
+  const port = PORT_ROW.exec(key)?.[1] ?? PORT_RELAY_ROW.exec(key)?.[1];
+
+  return (port === undefined) ? [] : portFamilies(Number(port));
+}
+
+/* The families one port binding selects. A binding naming its sensor or its relay by key selects the family that key belongs to - the sensor by the family's reading
+ * row, the relay by its lock relay - and a key no family in the catalog speaks selects nothing, which is how a UA Gate's operator relays stay unread. A binding
+ * naming neither key selects the numbered families of its port, which is every captured binding: the Mini's, the Ultra's and each of an Enterprise Access Hub's.
+ */
+function bindingFamilies(binding: AccessPortBinding): readonly AccessTerminalFamily[] {
+
+  if((binding.dpsKey === undefined) && (binding.relayKey === undefined)) {
+
+    const port = PORT_SOURCE.exec(binding.port ?? "")?.[1];
+
+    return (port === undefined) ? [] : portFamilies(Number(port));
+  }
+
+  const keyed = (key: string | undefined, of: (family: AccessTerminalFamily) => string | undefined): readonly AccessTerminalFamily[] => (key === undefined) ? [] :
+    [ ...FIXED_FAMILIES, ...numberedFamiliesOf(key) ].filter((family) => of(family) === key);
+
+  return [ ...keyed(binding.dpsKey, (family) => family.key), ...keyed(binding.relayKey, (family) => family.lockRelay) ];
+}
+
+/* The families a record is judged against. A record whose ports are bound to doors speaks the families its bindings select and nothing else, which is what keeps a
+ * UA Gate's gate sensor off its pedestrian door: a record narrowed to one door carries that door's binding alone, while a whole multi-door hub speaks every port's
+ * families and meets the ambiguity rule below. A record binding no port speaks the fixed families, plus the numbered families of exactly the port it identifies
+ * itself as, or of every port its rows spell where it identifies none. A family two keys of one binding select is counted once.
  */
 function familySetOf(device: AccessTerminalSource): readonly AccessTerminalFamily[] {
 
-  const identified = portOf(device);
-  const ports = (identified === undefined) ? portsOf(device) : [identified];
+  const bindings = readPortBindings(device);
 
-  return [ ...FIXED_FAMILIES, ...ports.flatMap((port) => portFamilies(port)) ];
+  if(bindings.length === 0) {
+
+    const identified = portOf(device);
+    const ports = (identified === undefined) ? portsOf(device) : [identified];
+
+    return [ ...FIXED_FAMILIES, ...ports.flatMap((port) => portFamilies(port)) ];
+  }
+
+  const selected = new Map<string, AccessTerminalFamily>();
+
+  for(const family of bindings.flatMap((binding) => bindingFamilies(binding))) {
+
+    selected.set(family.key, family);
+  }
+
+  return [...selected.values()];
 }
 
 /**
@@ -276,7 +320,8 @@ export function readTerminalKey(device: AccessTerminalSource, key: string, fallb
  * Which terminal families a record carries.
  *
  * A family counts as carried when the record holds either of the keys that identify it, so a hub reporting a lock relay and no position input is still recognized
- * as the family it belongs to. Which families a record is judged against follows from the port it identifies itself as, or from the ports its rows spell.
+ * as the family it belongs to. Which families a record is judged against follows from its port bindings where it carries any - each binding's own sensor and relay
+ * keys, or its port's numbered families where it names neither - and from the port it identifies itself as, or the ports its rows spell, where it binds none.
  *
  * @param device - The record to read.
  *

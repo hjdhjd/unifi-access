@@ -399,11 +399,14 @@ describe("the device state command", () => {
   const BOUND_PORT = [{ "extension_name": "port_setting", "source_id": "port1", "target_config": [], "target_name": "Front Door", "target_value": "d-1" }];
   const BARE_PORT = [{ "extension_name": "port_setting", "target_config": [], "target_value": "d-2" }];
 
+  // The bound port's own request to exit, wired and pressed, which is the terminal a hub binding its first port speaks.
+  const PORT_ROWS = { "input_d1_button": "on", "wiring_state_d1-button-neg": "on", "wiring_state_d1-button-pos": "on" };
+
   test("it lists a hub's port bindings after its terminals, naming the bound door as the controller named it", async () => {
 
     // The door's name stands in for its identity on the default form, because a person reading a listing knows a door by its name. The segments follow the
     // terminal segments rather than interleaving with them, which is what the anchored match holds.
-    const { calls, client } = makeFakeClient({ devices: [{ config: hub({ extensions: BOUND_PORT, flags: UAH_ROWS }), id: HUB_ID, name: "The Hub" }], hubIds: [HUB_ID] });
+    const { calls, client } = makeFakeClient({ devices: [{ config: hub({ extensions: BOUND_PORT, flags: PORT_ROWS }), id: HUB_ID, name: "The Hub" }], hubIds: [HUB_ID] });
     const { ctx, lines } = makeCommandContext({ args: ["state"], calls, client });
 
     await device.run(ctx);

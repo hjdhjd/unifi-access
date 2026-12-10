@@ -4,12 +4,13 @@
  */
 
 /**
- * The single home of which extensions of a device record are a hub's port-to-door bindings, and of what one of those bindings says.
+ * The single home of which extensions of a device record are a hub's port-to-door bindings, of what one of those bindings says, and of which doors a hub drives.
  *
  * A UniFi Access hub records which door each of its ports serves as an entry in its own record's extension list, alongside extensions that have nothing to do with ports
  * at all. More than one reader wants that list, and wants it to mean the same thing to each of them: the hub projection's door-identity getter, which answers the door a
- * handle commands; the state tier's access-point expansion, which presents each port of an Enterprise Access Hub as a device in its own right; and a consumer deciding
- * which of a multi-door hub's doors it cares about. Stating the rule once here is what keeps those readers from each carrying a copy of it.
+ * handle commands; the state tier's access-point expansion, which presents each port of an Enterprise Access Hub as a device in its own right; the reducer's door-state
+ * seed, which reads each door from the hardware serving it; and a consumer deciding which of a multi-door hub's doors it cares about. Stating the rule once here is what
+ * keeps those readers from each carrying a copy of it, and {@link hubDoorScopes} is that rule read as the doors a hub drives.
  *
  * This is protocol-tier material for the same reason the terminal catalog is. The knowledge is about what the wire's values mean, it performs no I/O, and every
  * consumer sits above it. It is a sibling of that catalog rather than part of it because a hub's port-to-door map and what its screw terminals read are two
@@ -50,6 +51,9 @@ export interface AccessPortBindingSource {
     readonly target_value?: string;
   }[];
 }
+
+// One extension of a port-binding source, named once for the reads below that take a single extension.
+type PortBindingExtension = NonNullable<AccessPortBindingSource["extensions"]>[number];
 
 /**
  * One port-to-door binding: which door a hub's port is bound to, what the controller calls the thing at the other end of it, and which port it is.
@@ -137,18 +141,18 @@ const RELAY_ROW = "relay_key";
  *
  * @category Protocol
  */
-export function rowValueOf(extension: NonNullable<AccessPortBindingSource["extensions"]>[number], row: string): string | undefined {
+export function rowValueOf(extension: PortBindingExtension, row: string): string | undefined {
 
   const value = extension.target_config?.find((entry) => entry.config_key === row)?.config_value;
 
   return (typeof value === "string") ? value : undefined;
 }
 
-/* Each of a record's bindings as it is met, which is what lets the whole list and the first of it be one rule rather than two of them. An extension carrying no
- * target binds no door and is passed over: the port is there, but nothing says which door it serves, and answering with a binding whose door is undefined would be
- * inventing one. The conditional spreads are what keep an absent member off the object rather than present and undefined.
+/* Each of a record's bindings as it is met, beside the extension that carries it, which is what lets the whole list, the first of it and the door scopes be one rule
+ * rather than three. An extension carrying no target binds no door and is passed over: the port is there, but nothing says which door it serves, and answering with a
+ * binding whose door is undefined would be inventing one. The conditional spreads are what keep an absent member off the object rather than present and undefined.
  */
-function *portBindingsOf(device: AccessPortBindingSource): Generator<AccessPortBinding> {
+function *boundPortsOf<T extends PortBindingExtension>(device: { readonly extensions?: readonly T[] }): Generator<{ binding: AccessPortBinding; extension: T }> {
 
   for(const extension of portExtensionsOf(device)) {
 
@@ -160,8 +164,18 @@ function *portBindingsOf(device: AccessPortBindingSource): Generator<AccessPortB
     const dpsKey = rowValueOf(extension, DPS_ROW);
     const relayKey = rowValueOf(extension, RELAY_ROW);
 
-    yield { doorId: extension.target_value, ...((dpsKey !== undefined) && { dpsKey }), ...((extension.target_name !== undefined) && { name: extension.target_name }),
-      ...((extension.source_id !== undefined) && { port: extension.source_id }), ...((relayKey !== undefined) && { relayKey }) };
+    yield { binding: { doorId: extension.target_value, ...((dpsKey !== undefined) && { dpsKey }), ...((extension.target_name !== undefined) &&
+      { name: extension.target_name }), ...((extension.source_id !== undefined) && { port: extension.source_id }), ...((relayKey !== undefined) && { relayKey }) },
+    extension };
+  }
+}
+
+// Each of a record's bindings alone, for the reads that want the binding and not the extension carrying it.
+function *portBindingsOf(device: AccessPortBindingSource): Generator<AccessPortBinding> {
+
+  for(const { binding } of boundPortsOf(device)) {
+
+    yield binding;
   }
 }
 
@@ -203,4 +217,97 @@ export function firstPortBinding(device: AccessPortBindingSource): AccessPortBin
   }
 
   return undefined;
+}
+
+/**
+ * What the door-scope read reads off a device record: its port bindings, each beside the identity of the extension carrying it and the hardware that extension
+ * belongs to, and the record's own identity and placement for the hub that binds no port.
+ *
+ * Declared structurally on the same terms as {@link AccessPortBindingSource}, which it extends. Both the wire's device record and the reducer's stored form satisfy it.
+ *
+ * @category Protocol
+ */
+export interface AccessHubDoorScopeSource extends AccessPortBindingSource {
+
+  readonly extensions?: readonly (PortBindingExtension & { readonly device_id: string; readonly unique_id: string })[];
+  readonly location_id: string;
+  readonly unique_id: string;
+}
+
+/**
+ * One door a hub drives, as {@link hubDoorScopes} answers it: the door, the hardware that drives it, and, where a port binding names the door, that binding and the
+ * identity of the port extension carrying it.
+ *
+ * The arms are told apart by `binding`. A door a port binding names carries the binding, the extension's own `unique_id` as `extensionId` - the identity the
+ * per-door handle of a multi-door hub takes - and the extension's `device_id` as `hubId`. A door that is the record's own location, on a hub binding no port,
+ * carries neither the binding nor an extension identity, and its `hubId` is the record's own `unique_id`. Either way `hubId` is the hardware's own address, which
+ * is the identity every device-addressed write to it takes.
+ *
+ * @category Protocol
+ */
+export type AccessHubDoorScope = { readonly binding: AccessPortBinding; readonly doorId: string; readonly extensionId: string; readonly hubId: string } |
+  { readonly binding?: undefined; readonly doorId: string; readonly extensionId?: undefined; readonly hubId: string };
+
+/**
+ * The doors a hub drives, one scope per distinct door, in the order the controller delivered the bindings naming them.
+ *
+ * This is the one rule for which doors a piece of hardware drives. The reducer's door-state seed reads each door from the hardware this answers drives it, so a door
+ * a building-hosted hub serves through a port binding is seeded from that hub's own port. It reads no model name, so a hub this library has never seen answers by the
+ * same rule the day it ships.
+ *
+ * A port binding names its door, and the first binding naming a door is that door's scope, so two ports bound to one door make one scope rather than two handles
+ * for one door. A port extension naming no door binds nothing and makes no scope. A record binding no port at all - a UA Hub, which records no port extension, or
+ * a record a token-only census produced, which carries no extensions - drives the location it is placed at when that location is a door, and nothing otherwise:
+ * hardware the building hosts directly and binds no port to drives no door, which is what an elevator controller is. The door test is the caller's, because the
+ * doors a state holds are the state's to say rather than this tier's.
+ *
+ * It yields rather than answering a list because a reader asking whether a record drives exactly one door has its answer at the second scope and need read no
+ * further.
+ *
+ * @param device - Any device record (its extensions, its identity and its placement are read).
+ * @param doors  - The doors the state holds, read for membership alone.
+ *
+ * @returns Each door the record drives, yielded as it is met.
+ *
+ * @category Protocol
+ */
+export function *hubDoorScopes(device: AccessHubDoorScopeSource, doors: Pick<ReadonlySet<string>, "has">): Generator<AccessHubDoorScope> {
+
+  const named = new Set<string>();
+
+  for(const { binding, extension } of boundPortsOf(device)) {
+
+    if(named.has(binding.doorId)) {
+
+      continue;
+    }
+
+    named.add(binding.doorId);
+
+    yield { binding, doorId: binding.doorId, extensionId: extension.unique_id, hubId: extension.device_id };
+  }
+
+  if((named.size === 0) && doors.has(device.location_id)) {
+
+    yield { doorId: device.location_id, hubId: device.unique_id };
+  }
+}
+
+/**
+ * A record narrowed to one of the doors it drives: the same record carrying the one port extension that binds that door and none of its siblings, so every read
+ * that goes by the record's own bindings - its terminal families, its duty selector, its door - answers for that door alone. A scope naming no extension is the
+ * record's own location, which the whole record already drives alone, so the record is answered as itself.
+ *
+ * This is the shape a door of a multi-door hub takes wherever it is read on its own, the reducer's seed deriving each door from it.
+ *
+ * @param device - The record the scope was read from.
+ * @param scope  - One of the scopes {@link hubDoorScopes} answered for it.
+ *
+ * @returns The record carrying the scope's own extension alone, or the record itself for a scope naming none.
+ *
+ * @category Protocol
+ */
+export function scopedRecord<T extends AccessHubDoorScopeSource>(device: T, scope: AccessHubDoorScope): T {
+
+  return (scope.extensionId === undefined) ? device : { ...device, "extensions": device.extensions?.filter((extension) => extension.unique_id === scope.extensionId) };
 }
