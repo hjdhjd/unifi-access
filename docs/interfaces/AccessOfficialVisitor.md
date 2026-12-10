@@ -8,8 +8,9 @@
 
 A visitor: a guest granted access between a start and an end time.
 
-`status` is the wire's integer code - 1 upcoming, 2 visited, 3 visiting, 4 cancelled, 5 no-visit, 6 active - widened with the open arm, because the reference's
-published vocabularies have repeatedly understated the wire.
+`status` is the visit's state as the wire spells it - `UPCOMING`, `VISITED`, `VISITING`, `CANCELLED`, `NO_VISIT`, or `ACTIVE` - widened with the open arm,
+because the reference's published vocabularies have repeatedly understated the wire. The list filter names a state by its integer code instead, as
+[AccessOfficialVisitorListOptions](AccessOfficialVisitorListOptions.md) sets out.
 
 `schedule` is present when the visit recurs and absent when it is a one-time visit, which is the distinction the reference draws.
 
@@ -43,7 +44,7 @@ Live-verified.
 | <a id="schedule"></a> `schedule?` | `readonly` | [`AccessOfficialVisitorSchedule`](AccessOfficialVisitorSchedule.md) |
 | <a id="schedule_id"></a> `schedule_id` | `readonly` | `string` |
 | <a id="start_time"></a> `start_time` | `readonly` | `number` |
-| <a id="status"></a> `status` | `readonly` | \| `1` \| `5` \| `6` \| `2` \| `4` \| `3` \| `number` & \{ \} |
+| <a id="status"></a> `status` | `readonly` | \| `string` & \{ \} \| `"ACTIVE"` \| `"CANCELLED"` \| `"NO_VISIT"` \| `"UPCOMING"` \| `"VISITED"` \| `"VISITING"` |
 | <a id="timezone"></a> `timezone?` | `readonly` | `string` |
 | <a id="visit_reason"></a> `visit_reason` | `readonly` | \| `string` & \{ \} \| `"Business"` \| `"Cooperation"` \| `"Interview"` \| `"Others"` |
 | <a id="visitor_company"></a> `visitor_company` | `readonly` | `string` |

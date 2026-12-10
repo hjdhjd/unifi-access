@@ -16,5 +16,5 @@ one month, and `timezone` is an IANA zone name such as `America/New_York`.
 | <a id="actor_id"></a> `actor_id?` | `string` |
 | <a id="since"></a> `since` | `number` |
 | <a id="timezone"></a> `timezone` | `string` |
-| <a id="topic"></a> `topic` | [`AccessOfficialSystemLogTopic`](../type-aliases/AccessOfficialSystemLogTopic.md) |
+| <a id="topic"></a> `topic` | [`AccessOfficialSystemLogExportTopic`](../type-aliases/AccessOfficialSystemLogExportTopic.md) |
 | <a id="until"></a> `until` | `number` |

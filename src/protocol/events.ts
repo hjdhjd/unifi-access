@@ -20,8 +20,8 @@
  * @module AccessEvents
  */
 import type { AccessBootstrapConfig, AccessControllerConfig, AccessDeviceConfigPayload, AccessDeviceEntryConfigPayload, AccessDoorStateAlarm,
-  AccessDoorStateEmergency, AccessDoorStateEntry, AccessDoorStateSuspend, AccessEventDoorbellCancel, AccessEventDoorbellRing, AccessEventPacket,
-  AccessEventTamperAlert, AccessKnownJsonValue, AccessLocationConfig, DeepWirePartial, Nullable } from "../types/index.ts";
+  AccessDoorStateEmergency, AccessDoorStateEntry, AccessDoorStateRemainUnlock, AccessDoorStateSuspend, AccessEventDoorbellCancel, AccessEventDoorbellRing,
+  AccessEventPacket, AccessEventTamperAlert, AccessKnownJsonValue, AccessLocationConfig, DeepWirePartial, Nullable } from "../types/index.ts";
 import type { AccessStateDevice, AccessStateDoor } from "./reducer.ts";
 import { accessMethodValue, readAccessMethodValue } from "./vocabulary.ts";
 import { isPlainObject } from "./plain-object.ts";
@@ -595,10 +595,60 @@ function isDoorbellCancelPayload(value: unknown): value is AccessEventDoorbellCa
   return isPlainObject(value) && (typeof value["remote_call_request_id"] === "string");
 }
 
-// Whether a value is the emergency pair a report may carry: the physical input and the controller-issued state, each a string.
+/* Whether a value is a record each of whose named members is in its declared shape where present, with at least one of them present. A record whose members are
+ * each optional is read this way - an entry's facts, an emergency's sources, a lock rule's members - because the controller leaves out a member it holds no value
+ * for, and a record naming none of its members states nothing.
+ */
+function isSparseRecord(value: unknown, rows: readonly (readonly [ string, (member: unknown) => boolean ])[]): boolean {
+
+  if(!isPlainObject(value)) {
+
+    return false;
+  }
+
+  let stated = false;
+
+  for(const [ member, isShaped ] of rows) {
+
+    const fact = value[member];
+
+    // A member the record does not carry is the controller not reporting it, which is never a malformed record.
+    if(fact === undefined) {
+
+      continue;
+    }
+
+    if(!isShaped(fact)) {
+
+      return false;
+    }
+
+    stated = true;
+  }
+
+  return stated;
+}
+
+/* The entry members whose own members are each optional, keyed by the member, with the rows their guards read: the emergency's sources, the physical input wired
+ * to the hub and the controller-issued state, each a string, and the lock rule's members, the condition it holds the lock in and the rule's name, each a string,
+ * and when it ends, a number. Keying the rows by the entry member is what lets the guards and the reading of a member arriving empty share one list of them.
+ */
+const SPARSE_ENTRY_ROWS = {
+
+  "emergency": [ [ "hardware", isString ], [ "software", isString ] ],
+  "remain_unlock": [ [ "state", isString ], [ "type", isString ], [ "until", isNumber ] ]
+} as const;
+
+// Whether a value is the emergency a report may carry: either source or both, each a string.
 function isDoorStateEmergency(value: unknown): value is AccessDoorStateEmergency {
 
-  return isPlainObject(value) && (typeof value["hardware"] === "string") && (typeof value["software"] === "string");
+  return isSparseRecord(value, SPARSE_ENTRY_ROWS.emergency);
+}
+
+// Whether a value is the lock rule a report may carry: any of its members, each in its shape.
+function isDoorStateRemainUnlock(value: unknown): value is AccessDoorStateRemainUnlock {
+
+  return isSparseRecord(value, SPARSE_ENTRY_ROWS.remain_unlock);
 }
 
 // Whether a value is the alarm list an entry may carry - a list, every member of which names its kind.
@@ -624,6 +674,11 @@ function isBoolean(value: unknown): value is boolean {
   return typeof value === "boolean";
 }
 
+function isNumber(value: unknown): value is number {
+
+  return typeof value === "number";
+}
+
 /* Each fact a report may state about its door, beside the guard that reads the fact's declared shape. The table is typed over every member of the entry but the
  * door's own identity, so a member added to the entry type without a row here fails to build, and it serves both halves of admission at once: the shape of every
  * member an entry carries, and whether it carries any fact at all. The classifier's suite reads its keys as the members an entry may carry.
@@ -636,6 +691,7 @@ export const DOOR_STATE_FACT_GUARDS = {
   "emergency": isDoorStateEmergency,
   "is_unavailable": isBoolean,
   "lock": isString,
+  "remain_unlock": isDoorStateRemainUnlock,
   "unlock_suspend": isDoorStateSuspend
 } as const satisfies Record<Exclude<keyof AccessDoorStateEntry, "location_id">, (value: unknown) => boolean>;
 
@@ -655,42 +711,32 @@ const DOOR_STATE_FACT_ROWS = Object.entries(DOOR_STATE_FACT_GUARDS);
  */
 function isDoorStateEntry(value: unknown): value is AccessDoorStateEntry {
 
-  if(!isPlainObject(value) || (typeof value["location_id"] !== "string")) {
-
-    return false;
-  }
-
-  let stated = false;
-
-  for(const [ member, isShaped ] of DOOR_STATE_FACT_ROWS) {
-
-    const fact = value[member];
-
-    // A member the report does not carry is the hardware not reporting it, which is never a malformed report.
-    if(fact === undefined) {
-
-      continue;
-    }
-
-    if(!isShaped(fact)) {
-
-      return false;
-    }
-
-    stated = true;
-  }
-
-  return stated;
+  return isPlainObject(value) && (typeof value["location_id"] === "string") && isSparseRecord(value, DOOR_STATE_FACT_ROWS);
 }
 
-/* A record without the members the dialect spells as null. On this wire null means not carried rather than cleared - the device translation copies it through
- * for the merge to read the same way - so a door-state member sent as null is the hardware not reporting it, and it leaves the entry here rather than landing in
- * the model as a value the entry type never holds. A record carrying no null member passes through as itself: the copy exists to leave members out, and a
- * report with nothing to leave out is admitted as delivered, the way every other wire record is stored.
- */
-function withoutNullMembers(record: Record<string, unknown>): Record<string, unknown> {
+// The entry members whose own members are each optional, so that one arriving empty names nothing it could report, read from the rows their guards read.
+const SPARSE_ENTRY_MEMBERS: ReadonlySet<string> = new Set(Object.keys(SPARSE_ENTRY_ROWS));
 
-  return Object.values(record).includes(null) ? Object.fromEntries(Object.entries(record).filter(([ , member ]) => member !== null)) : record;
+/* Whether a door-state member is one the wire carries without stating anything. On this wire null means not carried rather than cleared - the device translation
+ * copies it through for the merge to read the same way - so a member sent as null is the hardware not reporting it. An emergency or a lock rule arriving empty
+ * reads the same way: the controller leaves out each of its members it holds no value for while it still sends the member itself, so `"emergency": {}` is an
+ * emergency nobody reported rather than one in force, and an empty lock rule names no rule.
+ */
+function isUncarried(name: string, member: unknown): boolean {
+
+  return (member === null) || (SPARSE_ENTRY_MEMBERS.has(name) && isPlainObject(member) && (Object.keys(member).length === 0));
+}
+
+/* A record without the members the wire carries without stating anything, so such a member leaves the entry here rather than landing in the model as a value the
+ * entry type never holds, and a report stating a real fact beside it is admitted on that fact. A record carrying none passes through as itself: the copy exists to
+ * leave members out, and a report with nothing to leave out is admitted as delivered, the way every other wire record is stored.
+ */
+function withoutUncarriedMembers(record: Record<string, unknown>): Record<string, unknown> {
+
+  const members = Object.entries(record);
+
+  return members.some(([ name, member ]) => isUncarried(name, member)) ? Object.fromEntries(members.filter(([ name, member ]) => !isUncarried(name, member))) :
+    record;
 }
 
 /* Admit the entries of a device carrier's door-state array, or null when this packet is not one. Admission is per-entry: a mixed array contributes the entries that
@@ -708,13 +754,13 @@ function admitEntries(value: unknown): Nullable<readonly [AccessDoorStateEntry, 
 
   for(const entry of value) {
 
-    // A non-record is not an entry at all; a record is read without the members the wire spelled as null, and admitted on what remains.
+    // A non-record is not an entry at all; a record is read without the members the wire carries without stating anything, and admitted on what remains.
     if(!isPlainObject(entry)) {
 
       continue;
     }
 
-    const candidate = withoutNullMembers(entry);
+    const candidate = withoutUncarriedMembers(entry);
 
     if(isDoorStateEntry(candidate)) {
 
@@ -735,7 +781,7 @@ function admitEntry(value: unknown, locationId: string): Nullable<AccessDoorStat
     return null;
   }
 
-  const candidate = { ...withoutNullMembers(value), "location_id": locationId };
+  const candidate = { ...withoutUncarriedMembers(value), "location_id": locationId };
 
   return isDoorStateEntry(candidate) ? candidate : null;
 }

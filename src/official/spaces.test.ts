@@ -191,11 +191,11 @@ describe("OfficialSpaces vocabularies", () => {
     const undocumented: AccessOfficialLockRule["type"] = "holiday";
     const literals: [ Extract<AccessOfficialLockRule["type"], "">, Extract<AccessOfficialLockRule["type"], "custom">,
       Extract<AccessOfficialLockRule["type"], "keep_lock">, Extract<AccessOfficialLockRule["type"], "keep_unlock">,
-      Extract<AccessOfficialLockRule["type"], "lock_early">, Extract<AccessOfficialLockRule["type"], "schedule"> ] = [ "", "custom", "keep_lock",
-      "keep_unlock", "lock_early", "schedule" ];
+      Extract<AccessOfficialLockRule["type"], "lock_early">, Extract<AccessOfficialLockRule["type"], "schedule">,
+      Extract<AccessOfficialLockRule["type"], "today"> ] = [ "", "custom", "keep_lock", "keep_unlock", "lock_early", "schedule", "today" ];
 
     assert.equal(undocumented, "holiday");
-    assert.deepEqual(literals, [ "", "custom", "keep_lock", "keep_unlock", "lock_early", "schedule" ]);
+    assert.deepEqual(literals, [ "", "custom", "keep_lock", "keep_unlock", "lock_early", "schedule", "today" ]);
   });
 
   test("the write vocabularies stay closed, and an interval cannot join a rule that has none", () => {

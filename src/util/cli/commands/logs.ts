@@ -2,7 +2,7 @@
  *
  * logs.ts: `ufa logs <search|export>` - the system activity log: the searchable record and its CSV export, over the official API's log domain.
  */
-import type { AccessOfficialSystemLogHit, AccessOfficialSystemLogTopic } from "../../../index.ts";
+import type { AccessOfficialSystemLogExportTopic, AccessOfficialSystemLogHit, AccessOfficialSystemLogTopic } from "../../../index.ts";
 import { COMMON_OPTIONS, CliError, SCRUB_OPTION, commandList, createDocumentScrubber, groupCommand, isMember, parseNonNegativeInt, take,
   writeByteSink } from "../shared.ts";
 import type { CommandContext, CommandSpec } from "../shared.ts";
@@ -16,12 +16,15 @@ const OPERATION = "logs commands";
 // The searchable topics - the library vocabulary verbatim, satisfies-linked so a library rename breaks the compile rather than drifting this copy.
 const LOG_TOPICS = [ "admin_activity", "critical", "device_events", "door_openings", "updates", "visitor" ] as const satisfies readonly AccessOfficialSystemLogTopic[];
 
-// Validate a --topic value against the topic vocabulary.
-function parseTopic(value: string): AccessOfficialSystemLogTopic {
+// The exportable topics: every searchable one and the export's own every-topic spelling, satisfies-linked to the export's vocabulary on the same terms.
+const EXPORT_TOPICS = [ ...LOG_TOPICS, "all" ] as const satisfies readonly AccessOfficialSystemLogExportTopic[];
 
-  if(!isMember(LOG_TOPICS, value)) {
+// Validate a --topic value against the vocabulary of the subcommand it was given to.
+function parseTopic<Topic extends string>(value: string, topics: readonly Topic[]): Topic {
 
-    throw new CliError("The --topic value must be one of: " + LOG_TOPICS.join(", ") + ", but received \"" + value + "\".", { exitCode: 2 });
+  if(!isMember(topics, value)) {
+
+    throw new CliError("The --topic value must be one of: " + topics.join(", ") + ", but received \"" + value + "\".", { exitCode: 2 });
   }
 
   return value;
@@ -90,7 +93,7 @@ const searchHandler = async (ctx: CommandContext): Promise<void> => {
     throw new CliError("Specify the topic to search with --topic. Run \"ufa logs search --help\" for usage.", { exitCode: 2 });
   }
 
-  const topic = parseTopic(values.topic);
+  const topic = parseTopic(values.topic, LOG_TOPICS);
   const since = (values.since !== undefined) ? parseWhen(values.since, "--since") : undefined;
   const until = (values.until !== undefined) ? parseWhen(values.until, "--until") : undefined;
   const limit = (values.limit !== undefined) ? parseNonNegativeInt(values.limit, "--limit") : undefined;
@@ -140,7 +143,7 @@ const EXPORT_USAGE = [
   "cannot exceed one month, which the controller itself enforces. The bytes go to --out: a path writes the file, - (or a pipe) writes stdout.",
   "",
   "Options:",
-  "  --topic TOPIC   Required. One of: " + LOG_TOPICS.join(", ") + ".",
+  "  --topic TOPIC   Required. One of: " + EXPORT_TOPICS.join(", ") + " - all exports every topic together.",
   "  --since WHEN    Required. An ISO 8601 date-time, or unix epoch seconds.",
   "  --until WHEN    Required, in the same forms.",
   "  --out FILE      Where the CSV bytes go: a path, or - for stdout. Omitted, stdout when piped.",
@@ -184,7 +187,7 @@ const exportHandler = async (ctx: CommandContext): Promise<void> => {
     throw new CliError("The --until option is required for an export. Run \"ufa logs export --help\" for usage.", { exitCode: 2 });
   }
 
-  const topic = parseTopic(values.topic);
+  const topic = parseTopic(values.topic, EXPORT_TOPICS);
   const since = parseWhen(values.since, "--since");
   const until = parseWhen(values.until, "--until");
 

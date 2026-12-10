@@ -50,8 +50,9 @@ export interface AccessOfficialVisitorSchedule {
 /**
  * A visitor: a guest granted access between a start and an end time.
  *
- * `status` is the wire's integer code - 1 upcoming, 2 visited, 3 visiting, 4 cancelled, 5 no-visit, 6 active - widened with the open arm, because the reference's
- * published vocabularies have repeatedly understated the wire.
+ * `status` is the visit's state as the wire spells it - `UPCOMING`, `VISITED`, `VISITING`, `CANCELLED`, `NO_VISIT`, or `ACTIVE` - widened with the open arm,
+ * because the reference's published vocabularies have repeatedly understated the wire. The list filter names a state by its integer code instead, as
+ * {@link AccessOfficialVisitorListOptions} sets out.
  *
  * `schedule` is present when the visit recurs and absent when it is a one-time visit, which is the distinction the reference draws.
  *
@@ -85,7 +86,7 @@ export interface AccessOfficialVisitor {
   readonly schedule?: AccessOfficialVisitorSchedule;
   readonly schedule_id: string;
   readonly start_time: number;
-  readonly status: 1 | 2 | 3 | 4 | 5 | 6 | (number & {});
+  readonly status: "ACTIVE" | "CANCELLED" | "NO_VISIT" | "UPCOMING" | "VISITED" | "VISITING" | (string & {});
   readonly timezone?: string;
   readonly visit_reason: "Business" | "Cooperation" | "Interview" | "Others" | (string & {});
   readonly visitor_company: string;
@@ -152,7 +153,8 @@ export interface AccessOfficialVisitorUpdate {
 export type AccessOfficialVisitorExpand = "access_policy" | "nfc_card" | "none" | "pin_code" | "resource" | "schedule";
 
 /**
- * List visitors. A `keyword` prefix-matches the first and last name, and disables the status filter while it is present.
+ * List visitors. A `keyword` prefix-matches the first and last name, and disables the status filter while it is present. `status` names the state to narrow to by
+ * the reference's integer code for it: 1 `UPCOMING`, 2 `VISITED`, 3 `VISITING`, 4 `CANCELLED`, 5 `NO_VISIT`, and 6 `ACTIVE`.
  *
  * @category Official
  */

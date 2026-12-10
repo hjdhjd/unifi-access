@@ -6,7 +6,8 @@
 
 # Interface: AccessOfficialVisitorListOptions
 
-List visitors. A `keyword` prefix-matches the first and last name, and disables the status filter while it is present.
+List visitors. A `keyword` prefix-matches the first and last name, and disables the status filter while it is present. `status` names the state to narrow to by
+the reference's integer code for it: 1 `UPCOMING`, 2 `VISITED`, 3 `VISITING`, 4 `CANCELLED`, 5 `NO_VISIT`, and 6 `ACTIVE`.
 
 ## Extends
 

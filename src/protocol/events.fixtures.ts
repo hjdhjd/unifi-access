@@ -3,8 +3,8 @@
  * events.fixtures.ts: Real UniFi Access notification packets, captured from live controllers and embedded in the shape the controller sent them.
  *
  * The controller document the topology fixtures carry was captured on 2026-08-13 and reported UniFi Access v4.3.3+12030, and the 2026 captures in this file come
- * from that controller, the tamper window aside; the 2024 captures and the tamper window have no recorded version. A notification packet carries no schema version
- * of its own on the wire, so that application version is what a recapture is compared against.
+ * from that controller, the tamper and lock-rule windows aside; the 2024 captures and the tamper window have no recorded version, and the lock-rule window records
+ * its own. A notification packet carries no schema version of its own on the wire, so that application version is what a recapture is compared against.
  */
 import type { AccessEventPacket } from "../types/index.ts";
 
@@ -15256,6 +15256,72 @@ export const accessEventPacketsTamperFixture: AccessEventPacket[] = [
       ],
       "request_id": "00000000-0000-0000-0000-000000000061",
       "title": "Test Name 100"
+    }
+  }
+];
+
+/* A lock-rule window: a Door Mini's door held locked under a keep_lock rule, so the door location update reports the rule beside the door's own state under
+ * remain_unlock - the lock condition the rule holds, the rule's name, and when it ends. It is its own group because it is its own window on its own controller
+ * version, carrying the rule beside the door's state.
+ *
+ * Captured from a live controller running UniFi Access 4.3.24, 2026.
+ */
+export const accessEventPacketsLockRuleFixture: AccessEventPacket[] = [
+
+  {
+
+    "event": "access.data.v2.location.update",
+    "receiver_id": "",
+    "event_object_id": "00000000-0000-0000-0000-00000000006e",
+    "save_to_history": false,
+    "data": {
+
+      "id": "00000000-0000-0000-0000-00000000000e",
+      "location_type": "door",
+      "name": "Test Name 22",
+      "up_id": "00000000-0000-0000-0000-000000000001",
+      "extras": null,
+      "device_ids": [
+        "aabbcc000004"
+      ],
+      "state": {
+
+        "lock": "locked",
+        "dps": "none",
+        "dps_connected": false,
+        "remain_unlock": {
+
+          "state": "locked",
+          "until": 3680199856,
+          "type": "keep_lock"
+        },
+        "unlock_suspend": {
+
+          "status": "end",
+          "unlock_type": ""
+        },
+        "emergency": {
+
+          "software": "none",
+          "hardware": "none"
+        },
+        "is_unavailable": false
+      },
+      "thumbnail": {
+
+        "type": "none",
+        "url": "",
+        "door_thumbnail_last_update": 0
+      },
+      "last_activity": 1786743856
+    },
+    "meta": {
+
+      "object_type": "location",
+      "target_field": null,
+      "all_field": true,
+      "id": "00000000-0000-0000-0000-00000000000e",
+      "source": ""
     }
   }
 ];

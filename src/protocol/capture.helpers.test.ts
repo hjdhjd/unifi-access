@@ -13,7 +13,8 @@ import { EAH_ID, MINI_ID, READER_ID, UAH_ID, ULTRA_ID, captured, capturedPackets
   withFlags } from "./capture.helpers.ts";
 import { accessBootstrap2026Fixture, accessBootstrapEahFixture } from "./topology.fixtures.ts";
 import { accessEventPackets2024Fixture, accessEventPacketsDoorStateFixture, accessEventPacketsFixture, accessEventPacketsHistoricalFixture,
-  accessEventPacketsInteractiveFixture, accessEventPacketsOfficialSocketFixture, accessEventPacketsTamperFixture } from "./events.fixtures.ts";
+  accessEventPacketsInteractiveFixture, accessEventPacketsLockRuleFixture, accessEventPacketsOfficialSocketFixture,
+  accessEventPacketsTamperFixture } from "./events.fixtures.ts";
 import { describe, test } from "node:test";
 import { expectAt, present } from "homebridge-plugin-utils/testing";
 import type { AccessBootstrapConfig } from "../types/index.ts";
@@ -158,11 +159,11 @@ describe("the captured packet corpus", () => {
   test("capturedPackets concatenates the capture windows in accretion order", () => {
 
     const windows = [ accessEventPacketsFixture, accessEventPackets2024Fixture, accessEventPacketsHistoricalFixture, accessEventPacketsInteractiveFixture,
-      accessEventPacketsDoorStateFixture, accessEventPacketsOfficialSocketFixture, accessEventPacketsTamperFixture ];
+      accessEventPacketsDoorStateFixture, accessEventPacketsOfficialSocketFixture, accessEventPacketsTamperFixture, accessEventPacketsLockRuleFixture ];
 
     assert.equal(capturedPackets.length, windows.reduce((total, window) => total + window.length, 0));
     assert.ok(Object.is(capturedPackets[0], accessEventPacketsFixture[0]), "the earliest window opens the corpus");
-    assert.ok(Object.is(capturedPackets.at(-1), accessEventPacketsTamperFixture.at(-1)), "the newest window closes it");
+    assert.ok(Object.is(capturedPackets.at(-1), accessEventPacketsLockRuleFixture.at(-1)), "the newest window closes it");
   });
 
   test("findPacket returns the first match in accretion order", () => {

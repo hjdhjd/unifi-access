@@ -1,6 +1,6 @@
 /* Copyright(C) 2019-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * visitors.test.ts: Unit tests for the official API's visitor domain - the per-endpoint rows, and the type assertions on the integer status code and the two distinct
+ * visitors.test.ts: Unit tests for the official API's visitor domain - the per-endpoint rows, and the type assertions on the status vocabulary and the two distinct
  * spellings the reference uses for a visit's weekly pattern on the way in and on the way out.
  */
 import type { AccessOfficialVisitor, AccessOfficialVisitorCreate, AccessOfficialVisitorResource, AccessOfficialVisitorSchedule } from "./visitors.ts";
@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 // Transcribed from the reference's own visitor sample, whose one-time visit carries a null weekly pattern.
 const VISITOR = { "email": "guest@example.test", "end_time": 1689157339, "first_name": "Grace", "id": "v-1", "inviter_id": "u-1", "inviter_name": "Acme Name 1",
   "last_name": "Hopper", "mobile_phone": "", "nfc_cards": [], "pin_code": null, "remarks": "", "schedule": { "is_default": true, "name": "Always Access",
-    "type": "access", "weekly": null }, "schedule_id": "sched-1", "start_time": 1689150139, "status": 1, "visit_reason": "Interview",
+    "type": "access", "weekly": null }, "schedule_id": "sched-1", "start_time": 1689150139, "status": "ACTIVE", "visit_reason": "Interview",
   "visitor_company": "" };
 
 const PAGINATION = { "page_num": 1, "page_size": 0, "total": 0 };
@@ -82,15 +82,15 @@ describeWalkTable({ domainClass: OfficialVisitors, name: "OfficialVisitors walks
 
 describe("OfficialVisitors vocabularies", () => {
 
-  test("the visitor status admits an undocumented code while keeping its documented literals", () => {
+  test("the visitor status admits an undocumented state while keeping its documented spellings", () => {
 
-    const undocumented: AccessOfficialVisitor["status"] = 7;
-    const literals: [ Extract<AccessOfficialVisitor["status"], 1>, Extract<AccessOfficialVisitor["status"], 2>, Extract<AccessOfficialVisitor["status"], 3>,
-      Extract<AccessOfficialVisitor["status"], 4>, Extract<AccessOfficialVisitor["status"], 5>,
-      Extract<AccessOfficialVisitor["status"], 6> ] = [ 1, 2, 3, 4, 5, 6 ];
+    const undocumented: AccessOfficialVisitor["status"] = "SUSPENDED";
+    const literals: [ Extract<AccessOfficialVisitor["status"], "ACTIVE">, Extract<AccessOfficialVisitor["status"], "CANCELLED">,
+      Extract<AccessOfficialVisitor["status"], "NO_VISIT">, Extract<AccessOfficialVisitor["status"], "UPCOMING">, Extract<AccessOfficialVisitor["status"], "VISITED">,
+      Extract<AccessOfficialVisitor["status"], "VISITING"> ] = [ "ACTIVE", "CANCELLED", "NO_VISIT", "UPCOMING", "VISITED", "VISITING" ];
 
-    assert.equal(undocumented, 7);
-    assert.deepEqual(literals, [ 1, 2, 3, 4, 5, 6 ]);
+    assert.equal(undocumented, "SUSPENDED");
+    assert.deepEqual(literals, [ "ACTIVE", "CANCELLED", "NO_VISIT", "UPCOMING", "VISITED", "VISITING" ]);
   });
 
   test("the visit reason admits an undocumented value while keeping its documented literals", () => {

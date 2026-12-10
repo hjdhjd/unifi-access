@@ -11,7 +11,8 @@
  */
 import type { AccessBootstrapConfig, AccessDeviceConfig, AccessDeviceEntryConfig, AccessEventPacket } from "../types/index.ts";
 import { accessEventPackets2024Fixture, accessEventPacketsDoorStateFixture, accessEventPacketsFixture, accessEventPacketsHistoricalFixture,
-  accessEventPacketsInteractiveFixture, accessEventPacketsOfficialSocketFixture, accessEventPacketsTamperFixture } from "./events.fixtures.ts";
+  accessEventPacketsInteractiveFixture, accessEventPacketsLockRuleFixture, accessEventPacketsOfficialSocketFixture,
+  accessEventPacketsTamperFixture } from "./events.fixtures.ts";
 import type { AccessPortBinding } from "./port-bindings.ts";
 import type { AccessTypedEvent } from "./events.ts";
 import { accessBootstrap2026Fixture } from "./topology.fixtures.ts";
@@ -152,7 +153,7 @@ export const documentWith = (document: AccessBootstrapConfig, device: AccessDevi
  */
 export const capturedPackets: readonly AccessEventPacket[] = [ ...accessEventPacketsFixture, ...accessEventPackets2024Fixture,
   ...accessEventPacketsHistoricalFixture, ...accessEventPacketsInteractiveFixture, ...accessEventPacketsDoorStateFixture,
-  ...accessEventPacketsOfficialSocketFixture, ...accessEventPacketsTamperFixture ];
+  ...accessEventPacketsOfficialSocketFixture, ...accessEventPacketsTamperFixture, ...accessEventPacketsLockRuleFixture ];
 
 /* Find the one captured packet a test names, failing loudly rather than silently skipping if the corpus ever stops carrying it. The search covers the whole capture
  * by default; a caller that means one capture window names it through the corpus option, which is how a test says which window its specimen came out of.

@@ -164,7 +164,7 @@ export type { AccessOfficialAccessMethodFace, AccessOfficialAccessMethodFaceUpda
   AccessOfficialAccessMethodsUpdate, AccessOfficialDevice, AccessOfficialDeviceListOptions, AccessOfficialDeviceSettings, AccessOfficialDeviceSettingsUpdate,
   AccessOfficialDoorbellTriggerOptions } from "./official/devices.ts";
 export type { AccessOfficialSystemLogActor, AccessOfficialSystemLogAuthentication, AccessOfficialSystemLogEvent, AccessOfficialSystemLogExportOptions,
-  AccessOfficialSystemLogFetchOptions, AccessOfficialSystemLogHit, AccessOfficialSystemLogHits, AccessOfficialSystemLogResource,
+  AccessOfficialSystemLogExportTopic, AccessOfficialSystemLogFetchOptions, AccessOfficialSystemLogHit, AccessOfficialSystemLogHits, AccessOfficialSystemLogResource,
   AccessOfficialSystemLogSource, AccessOfficialSystemLogTarget, AccessOfficialSystemLogTopic } from "./official/logs.ts";
 export type { AccessOfficialIdentityAssignment, AccessOfficialIdentityInvitation, AccessOfficialIdentityInvitationFailure, AccessOfficialIdentityResource,
   AccessOfficialIdentityResourceMap, AccessOfficialIdentityResourceOptions, AccessOfficialIdentityResourceType } from "./official/identity.ts";
@@ -200,7 +200,8 @@ export type { AccessApiResponse, AccessApiResponseInterface, AccessBootstrapConf
   AccessControllerSettingsConfigInterface, AccessDeviceConfig, AccessDeviceConfigInterface, AccessDeviceConfigPayload, AccessDeviceEntryConfig,
   AccessDeviceEntryConfigInterface, AccessDeviceEntryConfigPayload, AccessDoorConfig, AccessDoorConfigInterface, AccessDoorConfigPayload, AccessDoorExtrasConfig,
   AccessDoorExtrasConfigInterface, AccessDoorStateAlarm, AccessDoorStateAlarmInterface, AccessDoorStateEmergency, AccessDoorStateEmergencyInterface,
-  AccessDoorStateEntry, AccessDoorStateEntryInterface, AccessDoorStateSuspend, AccessDoorStateSuspendInterface,
+  AccessDoorStateEntry, AccessDoorStateEntryInterface, AccessDoorStateRemainUnlock, AccessDoorStateRemainUnlockInterface, AccessDoorStateSuspend,
+  AccessDoorStateSuspendInterface,
   AccessEventDoorbellCancel, AccessEventDoorbellCancelInterface, AccessEventDoorbellRing, AccessEventDoorbellRingInterface,
   AccessEventPacket, AccessEventPacketInterface, AccessEventTamperAlert, AccessEventTamperAlertInterface, AccessFloorConfig, AccessFloorConfigInterface,
   AccessFloorConfigPayload, AccessKnownJsonValue, AccessLocationConfig, AccessLocationConfigInterface, AccessLocationExtrasConfig,

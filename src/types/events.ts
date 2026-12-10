@@ -141,6 +141,8 @@ export interface AccessEventTamperAlertInterface {
  * the same door carries them on a later report when the condition arises. A carrier's report states its door's whole condition, so on a report an absent alarm or
  * suspension means the condition has cleared.
  *
+ * `remain_unlock` is the lock rule the door reports itself held by, captured on the location carrier of UniFi Access 4.3.24 beside the door's own lock and position.
+ *
  * Every member but the door's own identity is optional, which describes what an entry's source established rather than a sparse wire. A door hub reports the whole
  * record on every notification, so an entry born from one of its reports carries them all, while hardware this library holds no capture of may report fewer members and
  * its entries carry what it sent. An entry can also be seeded at connect from what a controller's other surfaces answer about a door, and those surfaces answer less:
@@ -158,12 +160,13 @@ export interface AccessDoorStateEntryInterface {
   is_unavailable?: boolean;
   location_id: string;
   lock?: string;
+  remain_unlock?: AccessDoorStateRemainUnlockInterface;
   unlock_suspend?: AccessDoorStateSuspendInterface;
 }
 
 /**
- * A description of one alarm a door reports. The vocabulary is open: `force_unlock` - the door held open past its relock - is the one value in hand across every
- * capture, so a closed union would be a guess about what else the controller can raise rather than a description of what it does.
+ * A description of one alarm a door reports. The vocabulary is open: `force_unlock` - the door forced open, open while its lock is locked - is the one value in hand
+ * across every capture, so a closed union would be a guess about what else the controller can raise rather than a description of what it does.
  */
 export interface AccessDoorStateAlarmInterface {
 
@@ -173,11 +176,26 @@ export interface AccessDoorStateAlarmInterface {
 /**
  * A description of a door's emergency condition, reported as the two independent sources that can raise one. `hardware` is a physical emergency input wired to the
  * hub; `software` is a controller-issued emergency state. Both are open strings, observed as `none` when no emergency is in force.
+ *
+ * Each source is optional, because the controller leaves out a source it holds no value for while it always sends the emergency itself. An emergency naming neither
+ * source therefore reaches the wire as an empty object, and it is read as no emergency carried at all rather than as one in force.
  */
 export interface AccessDoorStateEmergencyInterface {
 
-  hardware: string;
-  software: string;
+  hardware?: string;
+  software?: string;
+}
+
+/**
+ * A description of the lock rule a door reports itself held by: `state` is the lock condition the rule holds the door in, `type` is the rule's name in the lock-rule
+ * vocabulary, and `until` is when the rule ends, in epoch seconds. Every member is optional, because the capture in hand establishes the shape and none shows which
+ * members the controller leaves out when it has nothing to report.
+ */
+export interface AccessDoorStateRemainUnlockInterface {
+
+  state?: string;
+  type?: string;
+  until?: number;
 }
 
 /**
@@ -225,6 +243,9 @@ export type AccessDoorStateEmergency = AccessDoorStateEmergencyInterface;
 
 /** @see {@link AccessDoorStateEntryInterface} */
 export type AccessDoorStateEntry = AccessDoorStateEntryInterface;
+
+/** @see {@link AccessDoorStateRemainUnlockInterface} */
+export type AccessDoorStateRemainUnlock = AccessDoorStateRemainUnlockInterface;
 
 /** @see {@link AccessDoorStateSuspendInterface} */
 export type AccessDoorStateSuspend = AccessDoorStateSuspendInterface;

@@ -18,6 +18,8 @@ The alarm and suspension members reflect per-hub-class presence rather than a sp
 the same door carries them on a later report when the condition arises. A carrier's report states its door's whole condition, so on a report an absent alarm or
 suspension means the condition has cleared.
 
+`remain_unlock` is the lock rule the door reports itself held by, captured on the location carrier of UniFi Access 4.3.24 beside the door's own lock and position.
+
 Every member but the door's own identity is optional, which describes what an entry's source established rather than a sparse wire. A door hub reports the whole
 record on every notification, so an entry born from one of its reports carries them all, while hardware this library holds no capture of may report fewer members and
 its entries carry what it sent. An entry can also be seeded at connect from what a controller's other surfaces answer about a door, and those surfaces answer less:
@@ -37,4 +39,5 @@ reporting a condition.
 | <a id="is_unavailable"></a> `is_unavailable?` | `boolean` |
 | <a id="location_id"></a> `location_id` | `string` |
 | <a id="lock"></a> `lock?` | `string` |
+| <a id="remain_unlock"></a> `remain_unlock?` | [`AccessDoorStateRemainUnlockInterface`](AccessDoorStateRemainUnlockInterface.md) |
 | <a id="unlock_suspend"></a> `unlock_suspend?` | [`AccessDoorStateSuspendInterface`](AccessDoorStateSuspendInterface.md) |

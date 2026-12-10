@@ -16,6 +16,15 @@ import { officialPages } from "./pages.ts";
 export type AccessOfficialSystemLogTopic = "admin_activity" | "critical" | "device_events" | "door_openings" | "updates" | "visitor";
 
 /**
+ * The activity categories a log export can ask for: every category a query can, and `all`, which exports every category together. The OpenAPI document the
+ * controller bundles (`integration.json`, API version 3.3.21) lists `all` among the export's topics and leaves it out of the query's, so a query keeps the narrower
+ * vocabulary.
+ *
+ * @category Official
+ */
+export type AccessOfficialSystemLogExportTopic = AccessOfficialSystemLogTopic | "all";
+
+/**
  * Who a log entry attributes its event to.
  *
  * Live-verified.
@@ -51,7 +60,8 @@ export interface AccessOfficialSystemLogAuthentication {
  * What happened, as a log entry describes it.
  *
  * `log_key` is the finest-grained name for the event - `access.door.unlock.success.remote.user` where `type` says only `access.door.unlock` - so it is what to
- * branch on when the outcome matters. Both it and `log_category` are on the wire and in no documented schema.
+ * branch on when the outcome matters. Both it and `log_category` are on the wire and in no documented schema. Both are optional, because the controller began
+ * writing them to its log in June 2025 and wrote none back onto the entries recorded before then, so an older entry carries neither.
  *
  * `published` is epoch milliseconds, unlike the epoch-seconds convention `since`, `until`, and the resource's `created_at`/`updated_at` use elsewhere in this domain.
  *
@@ -64,8 +74,8 @@ export interface AccessOfficialSystemLogEvent {
   readonly display_message: string;
   readonly event: string;
   readonly level: number;
-  readonly log_category: string;
-  readonly log_key: string;
+  readonly log_category?: string;
+  readonly log_key?: string;
   readonly published: number;
   readonly reason: string;
   readonly result: string;
@@ -176,7 +186,7 @@ export interface AccessOfficialSystemLogExportOptions {
   actor_id?: string;
   since: number;
   timezone: string;
-  topic: AccessOfficialSystemLogTopic;
+  topic: AccessOfficialSystemLogExportTopic;
   until: number;
 }
 

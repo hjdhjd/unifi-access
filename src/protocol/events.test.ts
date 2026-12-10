@@ -63,20 +63,29 @@ function hasAdmissibleEntry(value: unknown): boolean {
 
     const record = entry as Record<string, unknown>;
     const alarms = record["alarms"];
-    const emergency = record["emergency"] as Record<string, unknown> | undefined;
     const suspend = record["unlock_suspend"] as Record<string, unknown> | undefined;
 
-    // A member the report leaves out states nothing, and neither does one the dialect sends as null, which is how this wire spells a fact the hardware never reported.
-    const stated = (member: string): boolean => (record[member] !== undefined) && (record[member] !== null);
+    /* A member the report leaves out states nothing, and neither does one the dialect sends as null, which is how this wire spells a fact the hardware never
+     * reported, nor an emergency or a lock rule sent as an empty object, whose own members the controller leaves out when it has none to report.
+     */
+    const isEmptyObject = (value: unknown): boolean => (typeof value === "object") && (value !== null) && !Array.isArray(value) && (Object.keys(value).length === 0);
+    const stated = (member: string): boolean => (record[member] !== undefined) && (record[member] !== null) &&
+      !([ "emergency", "remain_unlock" ].includes(member) && isEmptyObject(record[member]));
+
+    // A record whose members are each optional is shaped when every member it carries has its type and it carries at least one.
+    const sparse = (value: unknown, members: Record<string, string>): boolean => (typeof value === "object") && (value !== null) &&
+      Object.entries(members).every(([ name, type ]) => ((value as Record<string, unknown>)[name] === undefined) ||
+        (typeof (value as Record<string, unknown>)[name] === type)) && Object.keys(members).some((name) => (value as Record<string, unknown>)[name] !== undefined);
 
     const shaped = (!stated("alarms") || (Array.isArray(alarms) && alarms.every((alarm) => typeof (alarm as Record<string, unknown>)["type"] === "string"))) &&
       (!stated("dps") || (typeof record["dps"] === "string")) && (!stated("dps_connected") || (typeof record["dps_connected"] === "boolean")) &&
-      (!stated("emergency") || ((typeof emergency?.["hardware"] === "string") && (typeof emergency["software"] === "string"))) &&
+      (!stated("emergency") || sparse(record["emergency"], { "hardware": "string", "software": "string" })) &&
       (!stated("is_unavailable") || (typeof record["is_unavailable"] === "boolean")) && (!stated("lock") || (typeof record["lock"] === "string")) &&
+      (!stated("remain_unlock") || sparse(record["remain_unlock"], { "state": "string", "type": "string", "until": "number" })) &&
       (!stated("unlock_suspend") || ((typeof suspend?.["status"] === "string") && (typeof suspend["unlock_type"] === "string")));
 
     const anyFact = stated("alarms") || stated("dps") || stated("dps_connected") || stated("emergency") || stated("is_unavailable") || stated("lock") ||
-      stated("unlock_suspend");
+      stated("remain_unlock") || stated("unlock_suspend");
 
     return (typeof record["location_id"] === "string") && anyFact && shaped;
   });
@@ -121,8 +130,8 @@ describe("classifyPacket over the captured corpus", () => {
 
   test("classifies every captured packet to its expected kind and never throws", () => {
 
-    assert.equal(capturedPackets.length, 81,
-      "the corpus is the 2026 ambient window, the 2024 and historical specimens, and the interactive, door-state, official-socket, and tamper capture windows");
+    assert.equal(capturedPackets.length, 82, "the corpus is the 2026 ambient window, the 2024 and historical specimens, and the interactive, door-state, " +
+      "official-socket, tamper, and lock-rule capture windows");
 
     for(const packet of capturedPackets) {
 
@@ -1091,6 +1100,63 @@ describe("door-state classification", () => {
     const allNull = Object.fromEntries(Object.entries(entryOf(deviceCarrier)).map(([ member, fact ]) => [ member, (member === "location_id") ? fact : null ]));
 
     assert.equal(classifyPacket(withStates([allNull]))?.kind, "deviceChanged");
+  });
+
+  test("an empty emergency or lock rule is not stated, so a report beside it is admitted on its other facts and one with nothing else is not a report", () => {
+
+    for(const member of [ "emergency", "remain_unlock" ]) {
+
+      const empty = { ...entryOf(deviceCarrier), [member]: {} };
+      const event = classifyPacket(withStates([empty]));
+
+      assert.equal(event?.kind, "doorStateChanged", member);
+      assert.equal(Object.hasOwn(event.states[0], member), false, "an empty " + member + " never reaches the admitted entry");
+      assert.equal(event.states[0].lock, empty["lock"], "and the real lock beside it is admitted");
+      assert.equal(classifyPacket(withStates([{ "location_id": DOOR_MINI, [member]: {} }]))?.kind, "deviceChanged", "an empty " + member + " alone states nothing");
+    }
+  });
+
+  test("an emergency naming either source as a string is admitted, and one naming a source of another type rejects the entry", () => {
+
+    for(const emergency of [ { "hardware": "none" }, { "software": "lockdown" } ]) {
+
+      const event = classifyPacket(withStates([{ ...entryOf(deviceCarrier), emergency }]));
+
+      assert.equal(event?.kind, "doorStateChanged", JSON.stringify(emergency));
+      assert.deepEqual(event.states[0].emergency, emergency);
+    }
+
+    for(const emergency of [ { "hardware": 1, "software": "none" }, { "hardware": "none", "software": null }, { "other": "none" } ]) {
+
+      assert.equal(classifyPacket(withStates([{ ...entryOf(deviceCarrier), emergency }]))?.kind, "deviceChanged", JSON.stringify(emergency));
+    }
+  });
+
+  test("a lock rule carrying some of its members is admitted, and one carrying a member of another type rejects the entry", () => {
+
+    for(const rule of [ { "type": "custom" }, { "until": 1786743856 }, { "state": "unlocked", "type": "keep_unlock" } ]) {
+
+      const event = classifyPacket(withStates([{ ...entryOf(deviceCarrier), "remain_unlock": rule }]));
+
+      assert.equal(event?.kind, "doorStateChanged", JSON.stringify(rule));
+      assert.deepEqual(event.states[0].remain_unlock, rule);
+    }
+
+    for(const rule of [ { "until": "soon" }, { "type": 7 }, "keep_lock" ]) {
+
+      assert.equal(classifyPacket(withStates([{ ...entryOf(deviceCarrier), "remain_unlock": rule }]))?.kind, "deviceChanged", JSON.stringify(rule));
+    }
+  });
+
+  test("the lock-rule window's location update reports the rule its door is held by", () => {
+
+    const packet = findPacket((entry) => (entry.event === "access.data.v2.location.update") && isPlainObject(entry.data?.["state"]) &&
+      (entry.data["state"]["remain_unlock"] !== undefined), "the lock-rule window's location update");
+    const event = classifyPacket(packet);
+
+    assert.equal(event?.kind, "doorStateChanged");
+    assert.equal(event.states[0].location_id, DOOR_MINI);
+    assert.deepEqual(event.states[0].remain_unlock, { "state": "locked", "type": "keep_lock", "until": 3680199856 });
   });
 });
 

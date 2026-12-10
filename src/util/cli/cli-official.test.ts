@@ -439,8 +439,30 @@ describe("the logs group", () => {
 
     await assert.rejects(async () => logs.run(unknown.ctx), { exitCode: 2, message: /door_openings/, name: "CliError" });
 
+    // The every-topic spelling belongs to the export alone, so a search refuses it as it refuses any other word outside the query's vocabulary.
+    const every = makeCommandContext({ args: [ "search", "--topic", "all" ], calls, client });
+
+    await assert.rejects(async () => logs.run(every.ctx), { exitCode: 2,
+      message: /must be one of: admin_activity, critical, device_events, door_openings, updates, visitor, but received "all"/, name: "CliError" });
+
     assert.equal(calls.opens.length, 0);
     assert.equal(calls.credentialLoads, 0);
+  });
+
+  test("export takes every topic together as all, and refuses a topic outside its vocabulary", async () => {
+
+    const dir = await mkdtemp(path.join(tmpdir(), "ufa-export-all-"));
+    const file = path.join(dir, "log.csv");
+    const { calls, client } = makeFakeClient({ official: { exportBytes: Buffer.from("csv-bytes") } });
+    const every = makeCommandContext({ args: [ "export", "--topic", "all", "--since", "1", "--until", "2", "--out", file, "--timezone", "UTC" ], calls, client });
+
+    await logs.run(every.ctx);
+
+    assert.deepEqual(calls.official.find((call) => call.method === "logs.export")?.args[0], { since: 1, timezone: "UTC", topic: "all", until: 2 });
+
+    const unknown = makeCommandContext({ args: [ "export", "--topic", "gossip", "--since", "1", "--until", "2" ], calls, client });
+
+    await assert.rejects(async () => logs.run(unknown.ctx), { exitCode: 2, message: /visitor, all, but received "gossip"/, name: "CliError" });
   });
 
   test("an unparseable time names both accepted forms", async () => {
