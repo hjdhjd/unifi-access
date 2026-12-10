@@ -552,7 +552,9 @@ when the options ask for a path the supplied identities cannot take - a token-on
 #### Throws
 
 [AccessAuthError](AccessAuthError.md) when an identity is refused and the client cannot carry on without it - the credentials on any client, the token on a client
-  with no direct path to fall back to - its `identity` field naming which one was refused, [AccessNetworkError](AccessNetworkError.md) when the controller cannot be reached,
-  [AccessRequestError](AccessRequestError.md) when the sign-in or the token's first read is answered with any other status, which [controllerReadinessOf](../functions/controllerReadinessOf.md) reads as a
-  controller limiting requests or not ready yet where it is one, [AccessBootstrapError](AccessBootstrapError.md) when its configuration cannot be fetched, parsed, or applied, a
-  status the fetch was answered with carried as its `cause`, or any other typed `FatalError` those stages surface. No partial client escapes a failure.
+  with no direct path to fall back to - its `identity` field naming which one was refused and a refused sign-in carrying the controller's reason,
+  [AccessAuthorizationError](AccessAuthorizationError.md) when the controller refuses the sign-in of an account that has no access to this console, carrying its reason,
+  [AccessNetworkError](AccessNetworkError.md) when the controller cannot be reached, [AccessRequestError](AccessRequestError.md) when the sign-in or the token's first read is answered with any
+  other status, which [controllerReadinessOf](../functions/controllerReadinessOf.md) reads as a controller limiting requests or not ready yet where it is one, [AccessBootstrapError](AccessBootstrapError.md) when
+  its configuration cannot be fetched, parsed, or applied, a status the fetch was answered with carried as its `cause`, or any other typed `FatalError` those
+  stages surface. No partial client escapes a failure.

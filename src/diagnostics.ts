@@ -34,9 +34,10 @@ import diagnosticsChannel from "node:diagnostics_channel";
 export const channels = {
 
   /** The 401-triggered relogin ran. Published by the `AuthSession` at the end of every `reauthenticate`, whichever way it settled: the handshake succeeded, the
-   * handshake was refused, the handshake threw, or there were no retained credentials to attempt one with. This is the only visibility a consumer gets into
-   * mid-session recovery, which is otherwise entirely silent - the transport invokes the relogin hook on a 401 and the consumer sees neither the call nor its
-   * result. Connect-time login is deliberately not published here, because the `login` call's own outcome and the `http:request:*` channels already report it.
+   * handshake ended without a session, the handshake threw, which a refused sign-in does with the sign-in error carrying the controller's reason, or there were no
+   * retained credentials to attempt one with. This is the only visibility a consumer gets into mid-session recovery, which is otherwise entirely silent - the
+   * transport invokes the relogin hook on a 401 and the consumer sees neither the call nor its result. Connect-time login is deliberately not published here,
+   * because the `login` call's own outcome and the `http:request:*` channels already report it.
    */
   authRelogin: diagnosticsChannel.channel<AccessAuthReloginPayload>("unifi-access:auth:relogin"),
 

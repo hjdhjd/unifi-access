@@ -217,11 +217,13 @@ export class AccessStallError extends RecoverableError {
 }
 
 /**
- * Authentication failed: invalid credentials, an expired session that could not be renewed, a CSRF-token rotation that did not complete, or an API token the
- * controller refused. Fatal because retrying with the same identity reproduces the failure. {@link AccessAuthError.identity} names which identity was the refused
- * one, so a caller reporting the failure can point at the right one. At connect and on a routed command alike, a client whose direct path can serve folds a refused
- * token into credentials-only operation with a warning, so a consumer meets this error for a token only from a token-only client, from a client held to the official
- * API, or from the official facade called directly.
+ * Authentication failed: the controller refused the sign-in, an expired session could not be renewed, a CSRF-token rotation did not complete, or the controller
+ * refused an API token. A refused sign-in carries the controller's reason as `signInReason` when its answer named one, and its message names that reason in the
+ * library's words, which can be a condition of the console rather than of the account, such as a console with no internet connection. Fatal because retrying with
+ * the same identity reproduces the failure until the identity is corrected or the console's condition clears. {@link AccessAuthError.identity} names which
+ * identity was the refused one, so a caller reporting the failure can point at the right one. At connect and on a routed command alike, a client whose direct path
+ * can serve folds a refused token into credentials-only operation with a warning, so a consumer meets this error for a token only from a token-only client, from a
+ * client held to the official API, or from the official facade called directly.
  *
  * The controller answers a token it refuses and a token missing the permission an endpoint requires with the same 401, so the library asks it for the door listing,
  * which every token must be allowed, to tell the two apart. A token refused that listing as well is refused here, whether the controller rejects it outright or it
@@ -242,14 +244,21 @@ export class AccessAuthError extends FatalError {
    */
   readonly identity: AccessIdentityLeg | undefined;
 
-  /** The HTTP status that triggered the classification, when the failure originated from a response (typically `401`). */
+  /** The controller's reason for refusing the sign-in, when the failure is a refused sign-in whose answer named one. */
+  readonly signInReason: AccessSignInReason | undefined;
+
+  /**
+   * The HTTP status that triggered the classification, when the failure originated from a response: typically `401` for a request, and the login's own status for
+   * a refused sign-in, `403` for most reasons and `499` for an account that requires multi-factor authentication.
+   */
   readonly statusCode: number | undefined;
 
-  constructor(message: string, options?: { cause?: unknown; identity?: AccessIdentityLeg; statusCode?: number }) {
+  constructor(message: string, options?: { cause?: unknown; identity?: AccessIdentityLeg; signInReason?: AccessSignInReason; statusCode?: number }) {
 
     super(message, { cause: options?.cause });
 
     this.identity = options?.identity;
+    this.signInReason = options?.signInReason;
     this.statusCode = options?.statusCode;
   }
 }
@@ -266,7 +275,8 @@ export type AccessIdentityLeg = "credentials" | "token";
 
 /**
  * The identity authenticated but lacks the privilege the operation requires (a `403`, or a token's `401` the library settled as a missing permission; Access reserves
- * many operations for administrator accounts). Fatal because the same identity will keep being refused. {@link AccessAuthorizationError.identity} names which one fell
+ * many operations for administrator accounts), or the controller refused the sign-in of an account it knows but that has no access to this console, which carries
+ * the controller's reason as `signInReason`. Fatal because the same identity will keep being refused. {@link AccessAuthorizationError.identity} names which one fell
  * short, so a caller reporting the failure can point at the remedy that applies. At connect, a client whose direct path can serve folds a token refused a permission
  * into credentials-only operation with a warning; on a routed door command the same client sends its door commands to that path with a warning, and a routed
  * access-method write refused one takes its own direct path instead, so a consumer meets this error for a token only from a token-only client, from a client held to
@@ -284,22 +294,46 @@ export class AccessAuthorizationError extends FatalError {
    * Which identity leg the controller refused - `"credentials"` when the signed-in account lacks the privilege, typically a role short of administrator, `"token"`
    * when the official API's bearer token was not issued the permission the endpoint requires - or `undefined` when the constructing caller attributed none.
    *
-   * The leg is what splits the remedy: grant the account the role, versus reissue the token with the permission. And this error implies something an
-   * {@link AccessAuthError} does not, whichever leg it names and whichever status it carries - that identity authenticated, because a controller refusing an
-   * operation on privilege grounds has already accepted who is asking.
+   * The leg is what splits the remedy: grant the account the role or the console access, versus reissue the token with the permission. And this error implies
+   * something an {@link AccessAuthError} does not, whichever leg it names and whichever status it carries - the controller recognized that identity, because a
+   * controller refusing on privilege grounds has already accepted who is asking: an operation refused that way follows an identity that authenticated, and a
+   * sign-in refused that way names an account the console knows but that has no access to it.
    */
   readonly identity: AccessIdentityLeg | undefined;
 
-  /** The HTTP status that triggered the classification, when the failure originated from a response (a `403`, or a `401` for a token refused a permission). */
+  /** The controller's reason for refusing the sign-in, when the failure is a refused sign-in whose answer named one. */
+  readonly signInReason: AccessSignInReason | undefined;
+
+  /**
+   * The HTTP status that triggered the classification, when the failure originated from a response: a `403`, a refused sign-in's included, or a `401` for a token
+   * refused a permission.
+   */
   readonly statusCode: number | undefined;
 
-  constructor(message: string, options?: { cause?: unknown; identity?: AccessIdentityLeg; statusCode?: number }) {
+  constructor(message: string, options?: { cause?: unknown; identity?: AccessIdentityLeg; signInReason?: AccessSignInReason; statusCode?: number }) {
 
     super(message, { cause: options?.cause });
 
     this.identity = options?.identity;
+    this.signInReason = options?.signInReason;
     this.statusCode = options?.statusCode;
   }
+}
+
+/**
+ * The reason a UniFi OS console gave for refusing a sign-in, carried as `signInReason` on the {@link AccessAuthError} or {@link AccessAuthorizationError} the
+ * refusal throws. It holds the `code` and `message` of the controller's answer and nothing else from it. The error's own message is the library's sentence for the
+ * code, so the controller's text is read here rather than from that message.
+ *
+ * @category Errors
+ */
+export interface AccessSignInReason {
+
+  /** The controller's code for the refusal, such as `"AUTHENTICATION_FAILED_INVALID_CREDENTIALS"`. */
+  readonly code: string;
+
+  /** The controller's own description of the refusal, in its words. */
+  readonly message: string;
 }
 
 /**
@@ -413,7 +447,8 @@ export class AccessConfigurationError extends FatalError {
  * declines to hand a document over, by a non-2xx status (an {@link AccessRequestError} for any status other than a refused identity or privilege) or inside the
  * envelope it answered a 2xx with, `"parse"` when the body cannot be decoded, `"apply"` when a decoded document cannot be folded into the state model - so the
  * caller can report the precise point of failure rather than a generic "connect failed." A login or reachability failure is not wrapped here: a transport-level
- * failure reaching the endpoint propagates as its own typed error, and a login failure as {@link AccessAuthError} when the controller refused the sign-in or as
+ * failure reaching the endpoint propagates as its own typed error, and a login failure as {@link AccessAuthError} when the controller refused the sign-in, or
+ * {@link AccessAuthorizationError} when it refused an account that has no access to this console, each carrying the controller's reason, or as
  * {@link AccessRequestError} when it answered with a status that is no verdict on the credentials.
  *
  * @category Errors
@@ -434,10 +469,11 @@ export class AccessBootstrapError extends FatalError {
 /**
  * The stages of the `connect()` sequence that carry a {@link AccessBootstrapError} tag. The sequence authenticates, fetches the bootstrap documents, parses them,
  * applies them to the state model, then subscribes to the realtime stream; only the fetch, parse, and apply stages are wrapped as a bootstrap error, because a login
- * or reachability failure already propagates as its own typed error (`AccessAuthError` for a refused sign-in, `AccessRequestError` for a sign-in answered with a
- * status that is no verdict on the credentials, `AccessNetworkError` for an unreachable controller), and a subscribe failure surfaces as the fault the realtime
- * channel itself raised. The apply stage is distinct from parse because it points at a different fix: a body that will not decode is a controller or transport
- * fault, while a decoded document the state model cannot fold is a wire shape the library does not model or a fault in the reducer itself.
+ * or reachability failure already propagates as its own typed error (`AccessAuthError` for a refused sign-in, `AccessAuthorizationError` for a sign-in refused an
+ * account that has no access to this console, `AccessRequestError` for a sign-in answered with a status that is no verdict on the credentials, `AccessNetworkError`
+ * for an unreachable controller), and a subscribe failure surfaces as the fault the realtime channel itself raised. The apply stage is distinct from parse because
+ * it points at a different fix: a body that will not decode is a controller or transport fault, while a decoded document the state model cannot fold is a wire
+ * shape the library does not model or a fault in the reducer itself.
  *
  * @category Errors
  */
@@ -667,8 +703,9 @@ export function formatErrorChain(error: unknown): string {
 }
 
 /**
- * Whether a failure is the controller refusing an operation on privilege grounds - the identity authenticated, and was told it may not do this. A refusal is spelled
- * differently depending on which of the controller's surfaces answered it, and this reads every spelling the library produces for one.
+ * Whether a failure is the controller refusing on privilege grounds - an identity that authenticated told it may not do this, or an account the console knows told
+ * it has no access to this console when it signs in. A refusal is spelled differently depending on which of the controller's surfaces answered it, and this reads
+ * every spelling the library produces for one.
  *
  * The following spellings qualify:
  *
@@ -678,7 +715,7 @@ export function formatErrorChain(error: unknown): string {
  * What is read is the error handed in, never its `cause` chain, so a wrapper around a refusal answers false. The library's own case is a refused bootstrap document,
  * which arrives as an {@link AccessBootstrapError}, so a caller holding one hands that wrapper's `cause` to this rather than the wrapper itself. A caller that wants a
  * refused identity and a refused permission read together through that wrapper hands it to {@link isSignInRefusal} instead. A failed authentication is a different fault
- * with a different remedy and answers false...a privilege refusal is the controller having already accepted who is asking.
+ * with a different remedy and answers false...a privilege refusal is the controller having already recognized who is asking.
  *
  * Saying this once is what keeps a consumer's reading from drifting from the library's, and it is the one place a further spelling lands if the controller grows
  * one. The predicate type names the code deliberately rather than answering with the bare class: a type guard narrows the false branch as well, and an
@@ -718,8 +755,9 @@ const IDENTITY_REFUSAL_CODES = [ "CODE_ACCESS_TOKEN_INVALID", "CODE_AUTH_FAILED"
  *
  * What is read is the error handed in, never its `cause` chain, so a wrapper around a refusal answers false, on the same terms as {@link isPrivilegeRefusal}. A caller
  * that wants a refused identity and a refused permission read together through an {@link AccessBootstrapError} hands the wrapper to {@link isSignInRefusal} instead. A
- * privilege refusal is a different fault with a different remedy and answers false...an identity refused a permission has already authenticated. No failure answers true
- * both here and there, so a caller can branch on each reading without ordering them.
+ * privilege refusal is a different fault with a different remedy and answers false...an identity refused a permission is one the controller recognized, whether it
+ * authenticated and was refused an operation or signed in to a console it has no access to. No failure answers true both here and there, so a caller can branch on
+ * each reading without ordering them.
  *
  * The predicate type names the codes rather than answering with the bare class, for the reason {@link isPrivilegeRefusal} gives: an `AccessApiError` carrying any
  * other code answers false, so it stays in the caller's type on the false branch, and the true branch hands over the narrowed members the refusal is reported from.
@@ -748,10 +786,11 @@ function unwrapBootstrapError(error: unknown): unknown {
 }
 
 /**
- * Whether a failure is the controller refusing the sign-in on either ground - the identity itself, as {@link isIdentityRefusal} reads one, or a privilege, as
- * {@link isPrivilegeRefusal} reads one - in every spelling the library produces for each. It is the narrower reading of a refusal, and it chooses the library's refused
- * announcement, because nothing changes until a person corrects the credentials or the privilege. It chooses no schedule: a caller retrying a connection chooses its
- * schedule by {@link isControllerRefusal}, which reads a refused sign-in and a rate limit alike.
+ * Whether a failure is the controller refusing the sign-in on either ground - the identity itself, or a condition of the console that kept it from checking the
+ * identity, as {@link isIdentityRefusal} reads one, or a privilege the identity lacks, as {@link isPrivilegeRefusal} reads one - in every spelling the library
+ * produces for each. It is the narrower reading of a refusal, and it chooses the library's refused announcement, because nothing changes until a person corrects the
+ * credentials or the privilege, or the console's condition clears. It chooses no schedule: a caller retrying a connection chooses its schedule by
+ * {@link isControllerRefusal}, which reads a refused sign-in and a rate limit alike.
  *
  * What is read is the error handed in, or the `cause` of an {@link AccessBootstrapError} handed in, and no further. The direct bootstrap wraps a refused document
  * read in that error at the fetch stage, and the narrower predicates read the error handed in and never its `cause` chain, so this opens that one wrapper, the one
@@ -849,9 +888,9 @@ export function controllerReadinessOf(error: unknown): AccessControllerReadiness
  * Whether a failure is the controller refusing in a way that asking again sooner cannot change: a refused identity or privilege, as {@link isSignInRefusal} reads one, in
  * every spelling it reads, or a refused request rate, a controller limiting requests, the 429 the transport classifies as an {@link AccessRequestError} and
  * {@link controllerReadinessOf} reads as `"limiting"`. In each the controller answered, and its answer stands until a person corrects the credentials or the privilege,
- * or the controller lifts its limit, so a caller retrying a connection waits for any of them on the slower {@link ACCESS_RECOVERY_REFUSAL_SCHEDULE_MS} rather than at the
- * pace it keeps for a controller it cannot reach. The library's own recovery chooses its schedule by this reading, so a connect retry that branches on it walks that
- * schedule for exactly the failures recovery walks it for.
+ * the console's condition that kept it from checking a sign-in clears, or the controller lifts its limit, so a caller retrying a connection waits for any of them on
+ * the slower {@link ACCESS_RECOVERY_REFUSAL_SCHEDULE_MS} rather than at the pace it keeps for a controller it cannot reach. The library's own recovery chooses its
+ * schedule by this reading, so a connect retry that branches on it walks that schedule for exactly the failures recovery walks it for.
  *
  * It pairs with {@link isSignInRefusal}, the narrower reading: this one chooses the schedule, and that one chooses how a loss is announced, because a refused sign-in
  * waits on a person to correct the credentials or the privilege while a rate limit is the controller asking to be asked less often.

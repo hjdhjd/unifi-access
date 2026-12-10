@@ -422,10 +422,12 @@ export class AccessClient implements AsyncDisposable {
    * @throws {@link AccessConfigurationError} when the controller address is missing or is not a string, quoting nothing, or when no URL can carry it, naming it. Raised
    *   before anything is sent.
    * @throws {@link AccessAuthError} when an identity is refused and the client cannot carry on without it - the credentials on any client, the token on a client
-   *   with no direct path to fall back to - its `identity` field naming which one was refused, {@link AccessNetworkError} when the controller cannot be reached,
-   *   {@link AccessRequestError} when the sign-in or the token's first read is answered with any other status, which {@link controllerReadinessOf} reads as a
-   *   controller limiting requests or not ready yet where it is one, {@link AccessBootstrapError} when its configuration cannot be fetched, parsed, or applied, a
-   *   status the fetch was answered with carried as its `cause`, or any other typed `FatalError` those stages surface. No partial client escapes a failure.
+   *   with no direct path to fall back to - its `identity` field naming which one was refused and a refused sign-in carrying the controller's reason,
+   *   {@link AccessAuthorizationError} when the controller refuses the sign-in of an account that has no access to this console, carrying its reason,
+   *   {@link AccessNetworkError} when the controller cannot be reached, {@link AccessRequestError} when the sign-in or the token's first read is answered with any
+   *   other status, which {@link controllerReadinessOf} reads as a controller limiting requests or not ready yet where it is one, {@link AccessBootstrapError} when
+   *   its configuration cannot be fetched, parsed, or applied, a status the fetch was answered with carried as its `cause`, or any other typed `FatalError` those
+   *   stages surface. No partial client escapes a failure.
    */
   static async connect(opts: ConnectOptions): Promise<AccessClient> {
 
@@ -469,7 +471,8 @@ export class AccessClient implements AsyncDisposable {
     /* The direct half: the credential session and the transport that carries it, built together or not at all so that neither can exist without the other. The
      * authentication hooks are closures that run only when a request is dispatched, which is strictly after the session exists - which is what lets the transport
      * stamp credentials and trigger a relogin without importing upward. The 401 hook speaks the transport's verdicts: a relogin that re-established the session has
-     * the request retried, and one that did not hands the 401 back as the credentials refused.
+     * the request retried, and one that ended without a session hands the request its 401 back, while a relogin that throws, a refused sign-in among them with the
+     * controller's reason, has the request throw that failure.
      */
     const direct = ((): Nullable<{ auth: AuthSession; transport: Transport }> => {
 
@@ -569,10 +572,10 @@ export class AccessClient implements AsyncDisposable {
 
     try {
 
-      /* Stage 1: authenticate. A refused sign-in throws the fatal AccessAuthError, a readiness answer at the controller root, read before the login, or a sign-in
-       * answered with a status that is no verdict on the credentials (a controller limiting requests or not ready yet among them) the AccessRequestError carrying
-       * that status, and an unreachable controller the recoverable AccessNetworkError - each already typed, propagated as it is rather than wrapped, so the caller
-       * sees the precise cause.
+      /* Stage 1: authenticate. A refused sign-in throws the fatal sign-in error carrying the controller's reason, AccessAuthError, or AccessAuthorizationError for an
+       * account that has no access to this console; a readiness answer at the controller root, read before the login, or a sign-in answered with a status that is no
+       * verdict on the credentials (a controller limiting requests or not ready yet among them) the AccessRequestError carrying that status; and an unreachable
+       * controller the recoverable AccessNetworkError - each already typed, propagated as it is rather than wrapped, so the caller sees the precise cause.
        */
       if((direct !== null) && (opts.username !== undefined)) {
 

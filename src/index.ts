@@ -19,11 +19,12 @@
 // consumer's own tests call is the one further answer, and it belongs on the testing entry rather than here. That keeps this file a deliberate, reviewable contract
 // rather than whatever each module happens to export.
 
-// Errors - the typed hierarchy. Consumers branch on these with `instanceof`, so they are value exports; the bootstrap-stage and identity-leg tags are types.
+// Errors - the typed hierarchy. Consumers branch on these with `instanceof`, so they are value exports; the bootstrap-stage and identity-leg tags and the sign-in
+// reason are types.
 export { AccessAbortedError, AccessApiError, AccessAuthError, AccessAuthorizationError, AccessBootstrapError, AccessCapabilityError,
   AccessCertificateError, AccessConfigurationError, AccessDeclinedError, AccessError, AccessNetworkError, AccessProtocolError, AccessRequestError,
   AccessStallError, AccessThrottledError, AccessTimeoutError, FatalError, RecoverableError } from "./errors.ts";
-export type { AccessApiCode, AccessBootstrapStage, AccessControllerReadiness, AccessIdentityLeg } from "./errors.ts";
+export type { AccessApiCode, AccessBootstrapStage, AccessControllerReadiness, AccessIdentityLeg, AccessSignInReason } from "./errors.ts";
 
 // The rendering a consumer logs a failure through, so the diagnosis a wrapped error carries below the sentence that was caught reaches an operator.
 export { formatErrorChain } from "./errors.ts";

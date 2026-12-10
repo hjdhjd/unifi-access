@@ -3,10 +3,11 @@
  * auth.ts: The authentication session for the UniFi Access library - the UniFi OS credential handshake, CSRF rotation, the 401-triggered relogin, and the
  * administrative-privilege check.
  */
-import { AccessAbortedError, AccessAuthError, readinessOfStatus } from "../errors.ts";
+import { AccessAbortedError, AccessAuthError, AccessAuthorizationError, isSignInRefusal, readinessOfStatus } from "../errors.ts";
 import type { AccessResponse, SendOptions, Transport } from "./http.ts";
 import type { AccessAuthReloginPayload } from "../diagnostics.ts";
 import type { AccessLogging } from "../logging.ts";
+import type { AccessSignInReason } from "../errors.ts";
 import type { Nullable } from "../types/index.ts";
 import { channels } from "../diagnostics.ts";
 import { isPlainObject } from "../protocol/plain-object.ts";
@@ -18,13 +19,119 @@ import { singleFlight } from "../single-flight.ts";
 // so the ability to edit device settings is what stands in for administrative privilege.
 const ADMIN_SCOPE = "edit:access.device";
 
-/* Read a sign-in answer as a verdict on the credentials. A 4xx is the controller judging the request it was sent, except a status that names the controller's
- * readiness instead - a 429 limiting requests, or a status the transport retries as the answer a controller rebooting or starting a service gives - which judged
- * nothing. A 3xx or a 5xx says nothing about the credentials at all.
+// The sentence a sign-in failure carries when there is no reason the library can name: a refusal whose answer names no code a log may quote, or only the generic
+// AUTHENTICATION_FAILED, and a login whose handshake ended without a session. Its opening and its remedy also frame the sentence that names a code the vocabulary
+// does not know, so the two read alike.
+const SIGN_IN_FAILED_OPENING = "Unable to authenticate with the UniFi Access controller";
+const SIGN_IN_FAILED_REMEDY = "Please check the configured address, username, and password.";
+const SIGN_IN_FAILED = SIGN_IN_FAILED_OPENING + ". " + SIGN_IN_FAILED_REMEDY;
+
+// The shape of a refusal code a sentence may name: capitals, digits and underscores, the shape every UniFi OS sign-in code takes. A code of any other shape keeps
+// the generic sentence, so a log quotes nothing of the controller's answer beyond a token of this shape.
+const QUOTABLE_SIGN_IN_CODE = /^[A-Z0-9_]{1,64}$/;
+
+// One refusal the controller names by its code: the kind of refusal it is, the clause that completes its sentence, and the remedy that follows where one helps.
+interface SignInRefusal {
+
+  readonly clause: string;
+  readonly kind: "account" | "console" | "permission";
+  readonly remedy?: string;
+}
+
+/* The refusals UniFi OS names, by the code its answer carries. The kind decides how a sentence opens and which class it throws: an `"account"` refusal is the
+ * account's own standing, a `"permission"` refusal is an account the console admits but that may not use it and throws AccessAuthorizationError, and a
+ * `"console"` refusal is a condition of the console that kept it from checking the sign-in at all. A console condition still throws AccessAuthError rather than a
+ * request error, so a caller backs off from it on the refusal schedule: every retry posts the password, and whether UniFi OS counts such an attempt toward its
+ * lockout cannot be seen.
  */
-function refusedSignIn(statusCode: number): boolean {
+const SIGN_IN_REFUSALS: Readonly<Record<string, SignInRefusal>> = {
+
+  AUTHENTICATION_FAILED_ACCOUNT_LOCKED: { clause: "the account is locked", kind: "account" },
+  AUTHENTICATION_FAILED_ACCOUNT_NOT_EXIST_LOCALLY: { clause: "the account has no access to this console", kind: "permission" },
+  AUTHENTICATION_FAILED_ACCOUNT_PENDING: { clause: "the account is pending activation", kind: "account" },
+  AUTHENTICATION_FAILED_DIRECTORY_UNREACHABLE_LDAP: { clause: "the console cannot reach its directory server", kind: "console" },
+  AUTHENTICATION_FAILED_INVALID_CREDENTIALS: { clause: "the username or password is incorrect", kind: "account",
+    remedy: "Please check the configured username and password." },
+  AUTHENTICATION_FAILED_NO_INTERNET: { clause: "the console has no internet connection", kind: "console" },
+  AUTHENTICATION_FAILED_NTP_OUT_OF_SYNC: { clause: "the console's clock is out of sync", kind: "console" },
+  AUTHENTICATION_FAILED_REACH_UI_DOMAIN: { clause: "the console cannot reach ui.com", kind: "console" },
+  AUTHENTICATION_FAILED_USER_INVALID_PERMISSION: { clause: "the account has no access to this console", kind: "permission" },
+  AUTHENTICATION_FAILED_USER_IS_DEACTIVATED: { clause: "the account is deactivated", kind: "account" },
+  MFA_AUTH_REQUIRED: { clause: "the account requires multi-factor authentication, which this library cannot complete", kind: "account",
+    remedy: "Please use a local UniFi OS account without multi-factor authentication." },
+  USER_NOT_VERIFIED: { clause: "the account is not verified", kind: "account" }
+};
+
+/* Read a sign-in answer's status as a verdict on the credentials. A 4xx is the controller judging the request it was sent, except a status that names the
+ * controller's readiness instead - a 429 limiting requests, or a status the transport retries as the answer a controller rebooting or starting a service gives -
+ * which judged nothing. A 3xx or a 5xx says nothing about the credentials at all.
+ *
+ * The status alone decides whether an answer is a refused sign-in, and so whether a caller backs off from it on the refusal schedule. UniFi OS answers a wrong
+ * password, a deactivated account and a console with no internet alike with a 403, so the code its body carries chooses only the sentence and the class the
+ * refusal throws, and a code arriving on a status that is no verdict, such as a 429, leaves that answer the request error it is.
+ */
+function rejectedSignIn(statusCode: number): boolean {
 
   return (statusCode >= 400) && (statusCode <= 499) && (readinessOfStatus(statusCode) === null);
+}
+
+/* Read the controller's reason from a refused login's body: a JSON record carrying a string `code` and a string `message`. The reason is built fresh from its code
+ * and message alone rather than kept as the record they arrived in, because that record can carry more than a reason, the multi-factor answer a session cookie
+ * beside them, and the error the reason goes on reaches every log the failure does. A body that is not JSON, is not a record, or lacks a string `code` or a string
+ * `message` answers no reason.
+ */
+function readSignInReason(response: AccessResponse): AccessSignInReason | undefined {
+
+  let body: unknown;
+
+  try {
+
+    body = response.json<unknown>();
+  } catch {
+
+    return undefined;
+  }
+
+  if(!isPlainObject(body)) {
+
+    return undefined;
+  }
+
+  const code = body["code"];
+  const message = body["message"];
+
+  return ((typeof code === "string") && (typeof message === "string")) ? { code, message } : undefined;
+}
+
+/* Build the error a refused sign-in throws from the login answer its status read as a verdict. The controller's code chooses the sentence and the class: a code the
+ * vocabulary names reads in the library's words and throws by its kind, AccessAuthorizationError for an account that may not use the console and AccessAuthError
+ * for every other, while any other code of the quotable shape is named in an otherwise generic sentence. No code, a code of another shape or the generic
+ * `AUTHENTICATION_FAILED` keeps the generic sentence. The controller's message never enters the sentence: it stays beside the code on the error's `signInReason`, so
+ * a log quotes nothing of the controller's answer beyond a code of capitals, digits and underscores. Every error it builds names the credential leg, the identity a
+ * sign-in belongs to.
+ */
+function refusedSignIn(response: AccessResponse): AccessAuthError | AccessAuthorizationError {
+
+  const signInReason = readSignInReason(response);
+  const code = signInReason?.code;
+  const options = { identity: "credentials" as const, signInReason, statusCode: response.statusCode };
+
+  if((code === undefined) || (code === "AUTHENTICATION_FAILED") || !QUOTABLE_SIGN_IN_CODE.test(code)) {
+
+    return new AccessAuthError(SIGN_IN_FAILED, options);
+  }
+
+  const refusal = SIGN_IN_REFUSALS[code];
+
+  if(refusal === undefined) {
+
+    return new AccessAuthError(SIGN_IN_FAILED_OPENING + ", which refused the sign-in as " + code + ". " + SIGN_IN_FAILED_REMEDY, options);
+  }
+
+  const sentence = ((refusal.kind === "console") ? "The UniFi Access controller could not check the sign-in because " :
+    "The UniFi Access controller refused the sign-in because ") + refusal.clause + "." + ((refusal.remedy !== undefined) ? (" " + refusal.remedy) : "");
+
+  return (refusal.kind === "permission") ? new AccessAuthorizationError(sentence, options) : new AccessAuthError(sentence, options);
 }
 
 /**
@@ -77,7 +184,9 @@ export interface AuthSessionOptions {
  * function references, `Transport` never imports `AuthSession`: the dependency flows in one direction only.
  *
  * State is invalid-by-default: {@link AuthSession.isAuthenticated} is true only once both a cookie and a CSRF token are in hand. There is no `Nullable` return on
- * the login path - {@link AuthSession.login} resolves on success and throws {@link AccessAuthError} on credential failure.
+ * the login path - {@link AuthSession.login} resolves on success and throws on failure. A sign-in the controller refuses throws {@link AccessAuthError}, or
+ * {@link AccessAuthorizationError} for an account that has no access to the console, from the first login and from a relogin alike, each naming the controller's
+ * reason in the library's words and carrying the controller's code and message as its `signInReason`.
  *
  * A session-identity rule runs throughout, because both relogin and the privilege check span awaits during which the caller may log out or log in afresh. The
  * session's identity is the retained credentials object, and every write of session state that lands after an await first confirms that object is still the one
@@ -130,9 +239,10 @@ export class AuthSession {
   /**
    * Whether the authenticated account holds administrative privilege, or `null` when that is undetermined or no session is held. The verdict is the credentials'
    * own: {@link AuthSession.refreshAdminStatus} records it, {@link AuthSession.login}, {@link AuthSession.logout} and a privilege check whose own 401 survived its
-   * relogin return it to undetermined, and a failed relogin on any other request keeps it. It is reported only while {@link AuthSession.isAuthenticated} holds, so
-   * a session that lost its cookie never reports a privilege it no longer demonstrates, a verdict recorded after that loss included, and the recorded verdict reads
-   * again once a relogin re-establishes the session. A relogin drops the cookie before its handshake, so this reads `null` while any relogin is in flight.
+   * relogin or whose relogin the controller refused return it to undetermined, and a failed relogin on any other request keeps it. It is reported only while
+   * {@link AuthSession.isAuthenticated} holds, so a session that lost its cookie never reports a privilege it no longer demonstrates, a verdict recorded after that
+   * loss included, and the recorded verdict reads again once a relogin re-establishes the session. A relogin drops the cookie before its handshake, so this reads
+   * `null` while any relogin is in flight.
    */
   get isAdmin(): Nullable<boolean> {
 
@@ -142,9 +252,9 @@ export class AuthSession {
   /**
    * The account the credentials belong to, as the privilege check last read it from the controller's account record, or `null` while no check has read one. It is
    * recorded and cleared with the privilege verdict, so it describes the credentials the verdict describes: kept across a relogin with the same credentials and a
-   * check that learned nothing, and cleared by {@link AuthSession.login}, {@link AuthSession.logout}, and a check whose own 401 survived its relogin. Unlike the
-   * verdict it is reported whether or not a cookie is held, because it names whose credentials these are rather than what a live session demonstrates, so a relogin
-   * in flight leaves it readable.
+   * check that learned nothing, and cleared by {@link AuthSession.login}, {@link AuthSession.logout}, and a check whose own 401 survived its relogin or whose
+   * relogin the controller refused. Unlike the verdict it is reported whether or not a cookie is held, because it names whose credentials these are rather than
+   * what a live session demonstrates, so a relogin in flight leaves it readable.
    */
   get account(): Nullable<AccessAccountIdentity> {
 
@@ -191,7 +301,9 @@ export class AuthSession {
    * @param credentials - The controller address and account credentials.
    * @param opts        - Optional abort signal threaded through the handshake requests.
    *
-   * @throws {@link AccessAuthError} if the controller refuses the sign-in or the handshake does not yield a cookie and CSRF token.
+   * @throws {@link AccessAuthError} if the controller refuses the sign-in, naming its reason and carrying it as `signInReason` when its answer names one, or the
+   *   handshake does not yield a cookie and CSRF token.
+   * @throws {@link AccessAuthorizationError} if the controller refuses the sign-in of an account that has no access to this console, carrying its reason.
    * @throws {@link AccessRequestError} if the controller root gives a readiness answer, a controller limiting requests or one not ready yet, before any login is
    *   sent, or if the login is answered with a status that is no verdict on the credentials - a controller limiting requests, one not ready yet, a 3xx or a 5xx -
    *   which a reconnecting caller retries again later.
@@ -210,10 +322,11 @@ export class AuthSession {
     this.#isAdmin = null;
     this.#account = null;
 
+    // A refused sign-in throws from the handshake itself, carrying the controller's reason, so a false return is a handshake that ended without a session for any
+    // other reason: an answer missing its session cookie or CSRF token, or a session ended or replaced while this login ran.
     if(!(await this.#handshake(session, opts))) {
 
-      throw new AccessAuthError("Unable to authenticate with the UniFi Access controller. Please check the configured address, username, and password.",
-        { identity: "credentials" });
+      throw new AccessAuthError(SIGN_IN_FAILED, { identity: "credentials" });
     }
 
     this.#log.info("Authenticated with the UniFi Access controller.", { host: credentials.host, username: credentials.username });
@@ -236,7 +349,8 @@ export class AuthSession {
   /**
    * Re-run the handshake with the retained credentials. The composition root wires it behind the transport's `onUnauthorized` hook, which the transport invokes
    * when a request returns 401: the hook answers `"recovered"` when this resolves `true`, so the original request is retried once, and `"refused"` when it resolves
-   * `false`, so the 401 is handed back as the credentials refused, and the request throws whatever this rejects with.
+   * `false`, so the request is handed its own 401 back, and the request throws whatever this rejects with, the sign-in error of a relogin the controller refused
+   * among them.
    *
    * Concurrent calls coalesce into one handshake through the gate this delegates to. Two requests in flight through one transport can both come back 401 and both
    * invoke this hook, and running two handshakes against each other would leave the cookie and CSRF token written by whichever finished last, which need not be the
@@ -245,11 +359,12 @@ export class AuthSession {
    * @param opts - Whether the request that met the 401 was the connection-recovery probe. A probe's relogin sends its handshake with the probe's mark, so the
    *   handshake reaches the controller through an open breaker as the probe itself did, and books what the controller answered.
    *
-   * @returns `true` if re-authentication succeeded, `false` if there are no retained credentials, the controller refused the sign-in or answered the login with a
-   *   2xx that carried no complete session, or the session it belonged to ended or was replaced first.
+   * @returns `true` if re-authentication succeeded, `false` if there are no retained credentials, the controller answered the login with a 2xx that carried no
+   *   complete session, or the session it belonged to ended or was replaced first.
    *
-   * @throws The handshake's own failure, once the relogin's outcome is published: an `AccessRequestError` for an answer that is no verdict on the credentials, a
-   *   transport-level `AccessError`, or {@link AccessThrottledError} for a relogin the open breaker refused.
+   * @throws The handshake's own failure, once the relogin's outcome is published: {@link AccessAuthError} or {@link AccessAuthorizationError} for a sign-in the
+   *   controller refused, carrying its reason, an `AccessRequestError` for an answer that is no verdict on the credentials, a transport-level `AccessError`, or
+   *   {@link AccessThrottledError} for a relogin the open breaker refused.
    */
   async reauthenticate(opts: { probe?: boolean } = {}): Promise<boolean> {
 
@@ -264,9 +379,11 @@ export class AuthSession {
    *
    * The check never disrupts its caller. A transport failure keeps the recorded verdict and reports at debug, because a privilege check that could not reach the
    * controller has learned nothing - it has not learned that the account is unprivileged. The one exception is a cancellation, the caller's own or a transport
-   * already disposed, which is returned to the caller as the abort it is. The verdict is the credentials' own and is reported only while a session is held, so a
-   * check whose session was lost under it - its own relogin failing, or another request's relogin failing before its answer landed - returns `null`, and what it
-   * recorded reads again once a relogin re-establishes the session.
+   * already disposed, which is returned to the caller as the abort it is. A check whose own relogin the controller refuses has learned something instead: the
+   * credentials no longer sign in, so the verdict and the account return to undetermined, as they do for a 401 that survived its relogin, and the check resolves
+   * rather than throwing the refusal. The verdict is the credentials' own and is reported only while a session is held, so a check whose session was lost under
+   * it - its own relogin failing on anything but a refusal, or another request's relogin failing before its answer landed - returns `null`, and what it recorded
+   * reads again once a relogin re-establishes the session.
    *
    * @param opts - Optional abort signal for the request.
    *
@@ -283,13 +400,13 @@ export class AuthSession {
   /* One relogin run, shared by every caller that arrived while it was in flight, on the terms of the caller that started it: a request that joins a relogin already
    * in flight shares its fate and its mark, the trade a recovery trial joining a document fetch already in flight accepts as well, and one the next attempt corrects.
    *
-   * It resolves true when the handshake established a session and false when the controller refused the sign-in or answered the login with a 2xx that carried no
-   * complete session, the session it belonged to ended or was replaced first, or no credentials are held, and the request that met the 401 then receives its own
-   * 401-derived result. A handshake that throws instead met something other than a verdict on the credentials - the breaker may be open, a network failure surfaces
-   * as AccessNetworkError and an answer that is no verdict on the credentials as AccessRequestError, and a failing or rebooting controller is often exactly the
-   * weather that produced the 401 - so that throw is reported on the channel like any other unsuccessful relogin and then rethrown, and the request that met the
-   * 401 throws the failure that ended its relogin rather than a refused sign-in it never met. A relogin a recovery probe triggered sends its handshake with the
-   * probe's mark, so it reaches the controller through an open breaker as the probe itself did.
+   * It resolves true when the handshake established a session and false when the controller answered the login with a 2xx that carried no complete session, the
+   * session it belonged to ended or was replaced first, or no credentials are held, and the request that met the 401 then receives its own 401-derived result. A
+   * handshake that throws met a refused sign-in, which throws the sign-in error carrying the controller's reason, or something other than a verdict on the
+   * credentials - the breaker may be open, a network failure surfaces as AccessNetworkError and an answer that is no verdict on the credentials as
+   * AccessRequestError, and a failing or rebooting controller is often exactly the weather that produced the 401 - so that throw is reported on the channel like any
+   * other unsuccessful relogin and then rethrown, and the request that met the 401 throws the failure that ended its relogin rather than its own 401. A relogin a
+   * recovery probe triggered sends its handshake with the probe's mark, so it reaches the controller through an open breaker as the probe itself did.
    */
   async #reauthenticateOnce(opts: { probe: boolean }): Promise<boolean> {
 
@@ -359,22 +476,32 @@ export class AuthSession {
         { method: "GET", ...((opts.signal !== undefined) && { signal: opts.signal }) });
     } catch(error) {
 
-      // A cancellation, the caller's own decision or a transport already disposed, belongs back with the caller. Every other failure means we did not learn
-      // anything, which is not the same as learning the account is unprivileged, so the recorded verdict stands. It is returned as the session reports it, which is
-      // `null` when the failure was this request's own relogin, because that relogin dropped the session's cookie.
+      // A cancellation, the caller's own decision or a transport already disposed, belongs back with the caller.
       if(error instanceof AccessAbortedError) {
 
         throw error;
       }
 
+      /* A refused sign-in can reach here only from this request's own relogin, which the controller refused: the credentials no longer sign in, so the verdict and
+       * the account they described return to undetermined, as they do below for a 401 that survived its relogin. The check resolves rather than throwing the
+       * refusal, because it never disrupts its caller - connect awaits it inside its teardown guard - and the relogin that met the refusal has already published its
+       * outcome and logged the failure.
+       */
+      if(isSignInRefusal(error)) {
+
+        return this.#commitAdmin({ account: null, credentials, isAdmin: null });
+      }
+
+      // Every other failure means we did not learn anything, which is not the same as learning the account is unprivileged, so the recorded verdict stands. It is
+      // returned as the session reports it, which is `null` when the failure was this request's own relogin, because that relogin dropped the session's cookie.
       this.#log.debug("Unable to reach the UniFi Access controller to determine administrative privilege.", error);
 
       return this.isAdmin;
     }
 
-    /* A 401 that survived the transport's own relogin retry means the session is no longer accepted, so any privilege it previously demonstrated is no longer
-     * demonstrated. Clearing to undetermined rather than to false is the honest reading: we did not learn that the account lacks privilege, we lost the ability to
-     * ask.
+    /* A 401 that survived the transport's own relogin retry means the session is no longer accepted, as a relogin the controller refused does above, so any
+     * privilege it previously demonstrated is no longer demonstrated. Clearing to undetermined rather than to false is the honest reading: we did not learn that the
+     * account lacks privilege, we lost the ability to ask.
      */
     if(response.statusCode === 401) {
 
@@ -483,12 +610,14 @@ export class AuthSession {
    * explicitly rather than relying on the transport's getAuthHeaders hook being wired back to this same session. The fetched token is the handshake's own until the
    * login succeeds: the session writes only the token the login's answer carries.
    *
-   * A false return means no session was established: a refused sign-in, a session a logout or a fresh login superseded mid-handshake, or a 2xx carrying no complete
-   * session. Only the first is a verdict on the credentials, and it is the one a reconnecting consumer reads as a wrong password, so only an answer that judges the
-   * credentials is read as a refused sign-in: a 4xx that names no readiness of the controller's. A controller limiting requests or not ready yet, a 3xx, or any
-   * other 5xx says nothing about the credentials, so each throws the error the transport classifies it as, and a controller answering mid-reboot is never reported
-   * as a wrong password. The controller root's status is read ahead of the login for its readiness alone: a readiness answer there, a 429 among them, throws before any
-   * password is sent, because a controller that gives one is not placed to judge a sign-in, and any other answer that is not a 2xx yields no token.
+   * A false return means no session was established for a reason that is no verdict on the credentials: a session a logout or a fresh login superseded
+   * mid-handshake, or a 2xx carrying no complete session. Among the login's non-2xx answers only one that judges the credentials is a refused sign-in: a 4xx that
+   * names no readiness of the controller's. It throws the sign-in error its body's reason chooses, so the first login and a relogin alike surface why the controller
+   * refused, unless the session it belongs to was ended or replaced while the login was in flight: such a refusal judged credentials the session no longer holds, so
+   * it returns false as a stale success does. A controller limiting requests or not ready yet, a 3xx, or any other 5xx says nothing about the credentials, so each
+   * throws the error the transport classifies it as, and a controller answering mid-reboot is never reported as a wrong password. The controller root's status is
+   * read ahead of the login for its readiness alone: a readiness answer there, a 429 among them, throws before any password is sent, because a controller that gives
+   * one is not placed to judge a sign-in, and any other answer that is not a 2xx yields no token.
    *
    * Every request the handshake sends carries the marks it was handed: the caller's signal, and the probe's mark for a relogin a recovery probe triggered, which is
    * what lets that relogin through an open breaker as the probe was let through.
@@ -526,14 +655,22 @@ export class AuthSession {
     });
 
     // A login answered with anything but a 2xx ends the handshake, so the session is cleared first and a session that held a cookie never keeps it past a login the
-    // controller did not accept. A refused sign-in then returns false; every other answer throws its classified error from ensureOk, which throws for every non-2xx.
+    // controller did not accept. A refused sign-in then throws its sign-in error; every other answer throws its classified error from ensureOk, which throws for
+    // every non-2xx.
     if(!responseOk(response.statusCode)) {
 
       this.#clearFailedSession(credentials);
 
-      if(refusedSignIn(response.statusCode)) {
+      if(rejectedSignIn(response.statusCode)) {
 
-        return false;
+        // A refusal that settles after its session was ended or replaced is no news to the session that replaced it, so it ends the handshake without a throw, as a
+        // login the controller accepted is discarded below once the session has changed.
+        if(this.#credentials !== credentials) {
+
+          return false;
+        }
+
+        throw refusedSignIn(response);
       }
 
       response.ensureOk();

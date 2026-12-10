@@ -7,7 +7,8 @@
 # Class: AccessAuthorizationError
 
 The identity authenticated but lacks the privilege the operation requires (a `403`, or a token's `401` the library settled as a missing permission; Access reserves
-many operations for administrator accounts). Fatal because the same identity will keep being refused. [AccessAuthorizationError.identity](#identity) names which one fell
+many operations for administrator accounts), or the controller refused the sign-in of an account it knows but that has no access to this console, which carries
+the controller's reason as `signInReason`. Fatal because the same identity will keep being refused. [AccessAuthorizationError.identity](#identity) names which one fell
 short, so a caller reporting the failure can point at the remedy that applies. At connect, a client whose direct path can serve folds a token refused a permission
 into credentials-only operation with a warning; on a routed door command the same client sends its door commands to that path with a warning, and a routed
 access-method write refused one takes its own direct path instead, so a consumer meets this error for a token only from a token-only client, from a client held to
@@ -34,9 +35,10 @@ new AccessAuthorizationError(message, options?): AccessAuthorizationError;
 | Parameter | Type |
 | ------ | ------ |
 | `message` | `string` |
-| `options?` | \{ `cause?`: `unknown`; `identity?`: [`AccessIdentityLeg`](../type-aliases/AccessIdentityLeg.md); `statusCode?`: `number`; \} |
+| `options?` | \{ `cause?`: `unknown`; `identity?`: [`AccessIdentityLeg`](../type-aliases/AccessIdentityLeg.md); `signInReason?`: [`AccessSignInReason`](../interfaces/AccessSignInReason.md); `statusCode?`: `number`; \} |
 | `options.cause?` | `unknown` |
 | `options.identity?` | [`AccessIdentityLeg`](../type-aliases/AccessIdentityLeg.md) |
+| `options.signInReason?` | [`AccessSignInReason`](../interfaces/AccessSignInReason.md) |
 | `options.statusCode?` | `number` |
 
 #### Returns
@@ -51,5 +53,6 @@ new AccessAuthorizationError(message, options?): AccessAuthorizationError;
 
 | Property | Modifier | Type | Description |
 | ------ | ------ | ------ | ------ |
-| <a id="identity"></a> `identity` | `readonly` | [`AccessIdentityLeg`](../type-aliases/AccessIdentityLeg.md) \| `undefined` | Which identity leg the controller refused - `"credentials"` when the signed-in account lacks the privilege, typically a role short of administrator, `"token"` when the official API's bearer token was not issued the permission the endpoint requires - or `undefined` when the constructing caller attributed none. The leg is what splits the remedy: grant the account the role, versus reissue the token with the permission. And this error implies something an [AccessAuthError](AccessAuthError.md) does not, whichever leg it names and whichever status it carries - that identity authenticated, because a controller refusing an operation on privilege grounds has already accepted who is asking. |
-| <a id="statuscode"></a> `statusCode` | `readonly` | `number` \| `undefined` | The HTTP status that triggered the classification, when the failure originated from a response (a `403`, or a `401` for a token refused a permission). |
+| <a id="identity"></a> `identity` | `readonly` | [`AccessIdentityLeg`](../type-aliases/AccessIdentityLeg.md) \| `undefined` | Which identity leg the controller refused - `"credentials"` when the signed-in account lacks the privilege, typically a role short of administrator, `"token"` when the official API's bearer token was not issued the permission the endpoint requires - or `undefined` when the constructing caller attributed none. The leg is what splits the remedy: grant the account the role or the console access, versus reissue the token with the permission. And this error implies something an [AccessAuthError](AccessAuthError.md) does not, whichever leg it names and whichever status it carries - the controller recognized that identity, because a controller refusing on privilege grounds has already accepted who is asking: an operation refused that way follows an identity that authenticated, and a sign-in refused that way names an account the console knows but that has no access to it. |
+| <a id="signinreason"></a> `signInReason` | `readonly` | [`AccessSignInReason`](../interfaces/AccessSignInReason.md) \| `undefined` | The controller's reason for refusing the sign-in, when the failure is a refused sign-in whose answer named one. |
+| <a id="statuscode"></a> `statusCode` | `readonly` | `number` \| `undefined` | The HTTP status that triggered the classification, when the failure originated from a response: a `403`, a refused sign-in's included, or a `401` for a token refused a permission. |

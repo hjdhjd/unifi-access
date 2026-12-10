@@ -154,6 +154,16 @@ describe("typed error fields and cause chaining", () => {
     assert.equal(new AccessAuthorizationError("m").statusCode, undefined, "a failure that did not originate from a response carries no status");
   });
 
+  test("AccessAuthError and AccessAuthorizationError carry the controller's sign-in reason when given one", () => {
+
+    const signInReason = { code: "AUTHENTICATION_FAILED_INVALID_CREDENTIALS", message: "A synthetic refusal." };
+
+    assert.deepEqual(new AccessAuthError("m", { signInReason, statusCode: 403 }).signInReason, signInReason);
+    assert.deepEqual(new AccessAuthorizationError("m", { signInReason, statusCode: 403 }).signInReason, signInReason);
+    assert.equal(new AccessAuthError("m", { statusCode: 401 }).signInReason, undefined, "an error from a request's 401 carries no reason");
+    assert.equal(new AccessAuthorizationError("m", { statusCode: 403 }).signInReason, undefined, "and neither does one from a request's 403");
+  });
+
   test("AccessAuthError carries the identity leg the controller refused", () => {
 
     assert.equal(new AccessAuthError("m", { identity: "credentials" }).identity, "credentials");
@@ -270,6 +280,15 @@ describe("resolveErrnoCause", () => {
     assert.equal(resolveErrnoCause(errnoError("x", 42)), undefined);
   });
 
+  test("returns undefined for a sign-in error, whose controller code is no errno", () => {
+
+    // The controller's code lives on the reason rather than as a `code` of the error's own, so no reader of an errno mistakes a refused sign-in for a socket fault.
+    const signInReason = { code: "AUTHENTICATION_FAILED_INVALID_CREDENTIALS", message: "A synthetic refusal." };
+
+    assert.equal(resolveErrnoCause(new AccessAuthError("auth", { signInReason, statusCode: 403 })), undefined);
+    assert.equal(resolveErrnoCause(new AccessAuthorizationError("authz", { signInReason, statusCode: 403 })), undefined);
+  });
+
   test("returns undefined for non-error and code-less inputs", () => {
 
     assert.equal(resolveErrnoCause("a string"), undefined);
@@ -313,6 +332,16 @@ describe("isPrivilegeRefusal", () => {
   test("does not recognize a failed authentication", () => {
 
     assert.equal(isPrivilegeRefusal(new AccessAuthError("auth", { statusCode: 401 })), false);
+  });
+
+  test("recognizes a sign-in refused an account with no access to the console, and leaves it out of the identity reading", () => {
+
+    // The session throws the authorization class for an account the console knows but that has no access to it, so the reading is a privilege and not an identity.
+    const refusal = new AccessAuthorizationError("authz", { identity: "credentials",
+      signInReason: { code: "AUTHENTICATION_FAILED_USER_INVALID_PERMISSION", message: "A synthetic refusal." }, statusCode: 403 });
+
+    assert.equal(isPrivilegeRefusal(refusal), true);
+    assert.equal(isIdentityRefusal(refusal), false, "the account is one the controller recognized, so its identity was not what it refused");
   });
 
   test("reads the error it was handed rather than the chain below it", () => {
@@ -442,6 +471,14 @@ describe("isSignInRefusal", () => {
 
     assert.equal(isSignInRefusal(new AccessApiError("api", { code: "CODE_AUTH_FAILED" })), true, "an identity refusal code is a refused sign-in");
     assert.equal(isSignInRefusal(new AccessApiError("api", { code: "CODE_OPERATION_FORBIDDEN" })), true, "and so is the privilege refusal code");
+  });
+
+  test("recognizes a refused sign-in carrying the controller's reason, whatever its class", () => {
+
+    const signInReason = { code: "AUTHENTICATION_FAILED_NO_INTERNET", message: "A synthetic refusal." };
+
+    assert.equal(isSignInRefusal(new AccessAuthError("auth", { signInReason, statusCode: 403 })), true, "a refusal carrying a reason is a refused sign-in");
+    assert.equal(isSignInRefusal(new AccessAuthorizationError("authz", { signInReason, statusCode: 403 })), true, "and so is a privilege refusal carrying one");
   });
 
   test("reads a bootstrap error by the cause it carries", () => {
