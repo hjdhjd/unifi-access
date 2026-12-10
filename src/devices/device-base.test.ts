@@ -407,6 +407,18 @@ describe("the doorbell reply", () => {
       "user_name": ACCOUNT.username }));
   });
 
+  test("an answer to a reader's call leaves the account out while the session holds none", async () => {
+
+    const fixture = deviceFixture(accessBootstrap2026Fixture);
+    const ring = readerRing();
+
+    intercept(fixture, { method: "POST", path: "/proxy/access/api/v2/device/" + READER_ID + "/reply_remote" });
+    await present(fixture.registry.device(READER_ID), "the reader").answerDoorbell(ring);
+
+    assert.equal(expectAt(fixture.captured, 0, "the anonymous answer").body, JSON.stringify({ "device_id": READER_ID, "request_id": ring.payload.request_id,
+      "response": "accept" }));
+  });
+
   test("a decline of a reader's call sends the decline, and leaves the account out while the session holds none", async () => {
 
     const named = deviceFixture(accessBootstrap2026Fixture);

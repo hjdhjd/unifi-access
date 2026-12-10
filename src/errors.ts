@@ -279,8 +279,9 @@ export type AccessIdentityLeg = "credentials" | "token";
  * the controller's reason as `signInReason`. Fatal because the same identity will keep being refused. {@link AccessAuthorizationError.identity} names which one fell
  * short, so a caller reporting the failure can point at the remedy that applies. At connect, a client whose direct path can serve folds a token refused a permission
  * into credentials-only operation with a warning; on a routed door command the same client sends its door commands to that path with a warning, and a routed
- * access-method write refused one takes its own direct path instead, so a consumer meets this error for a token only from a token-only client, from a client held to
- * the official API, or from the official facade called directly.
+ * access-method write or lock-rule read refused one takes its own direct path instead, so a consumer meets this error for a token only from a token-only client,
+ * from a client held to the official API, from the official facade called directly, or from a lock-rule read of a door other than the hub handle's own, which has
+ * no direct path to take.
  *
  * The controller answers a token missing a permission with the same 401 it answers a refused token with, so the library asks it for the door listing, which every
  * token must be allowed, and reports the 401 here, at that status, when the listing still serves the token. Where the official API's refusal carries its result

@@ -475,13 +475,15 @@ lockRule(opts?): Promise<AccessOfficialLockRule>;
 
 Read the lock rule in force on the door this hub drives.
 
-**Which API carries this depends on the client.** The read routes as [AccessHub.setLockRule](#setlockrule) does: the official path where one is available, and the
-Access application's own endpoint otherwise, which is what answers a client holding credentials alone. Both answer in the official shape, so a caller reads
-one shape whichever path answered.
+**Which API carries this depends on the client.** The read takes the official path where one is available, and the Access application's own endpoint
+otherwise, which is what answers a client holding credentials alone. A read performs no act, so an official failure that is no verdict on the client's
+capabilities, a timeout or the token refused the permission to view a door among them, is answered from the direct path on a client that holds it, and a
+refusal of that permission leaves every door command its official path. Both answer in the official shape, so a caller reads one shape whichever path answered.
 
 **A read can name the door it asks about.** `doorId` defaults to this handle's own door, and a read naming any other door takes the official path alone,
 because the direct resource is keyed by the device and answers for the door that device resolves for itself. A client with no working official path refuses
-such a read rather than answering with another door's rule.
+such a read rather than answering with another door's rule, and an official failure of such a read reaches the caller as itself, the token's refused
+permission among them.
 
 #### Parameters
 
@@ -500,8 +502,8 @@ The rule in force, in the official shape.
 #### Throws
 
 [AccessCapabilityError](../classes/AccessCapabilityError.md) when no available path can carry the read, [AccessApiError](../classes/AccessApiError.md) when the controller refuses it in its own vocabulary,
-  [AccessProtocolError](../classes/AccessProtocolError.md) when the direct path answers with something that is not a lock rule, the classified `FatalError` on a non-2xx, or a
-  transport-level `AccessError` on failure.
+  [AccessAuthorizationError](../classes/AccessAuthorizationError.md) when the official API refuses the token the permission to read another door's rule, [AccessProtocolError](../classes/AccessProtocolError.md) when the
+  direct path answers with something that is not a lock rule, the classified `FatalError` on a non-2xx, or a transport-level `AccessError` on failure.
 
 ***
 

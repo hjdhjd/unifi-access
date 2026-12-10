@@ -344,6 +344,110 @@ describe("the routing decision", () => {
 
       assert.equal(calls.lockRuleReads[0]?.call?.signal, controller.signal, "and the signal is the caller's own");
     });
+
+    test("answers from the direct half when the official read times out or its permission is refused, closing nothing", async () => {
+
+      /* A read performs no act, so asking again on the direct path changes nothing whatever the official one did. The token refused the permission to view a door
+       * is no verdict on the door commands, which need the permission to act on one, so an attributed unlock after it - which only the official API can carry -
+       * still reaches the official path.
+       */
+      for(const failure of [ new AccessTimeoutError("The request timed out.", { elapsedMs: 3500 }), new AccessAuthorizationError(TOKEN_FORBIDDEN,
+        { identity: "token", statusCode: 403 }), new AccessApiError(ENVELOPE_REFUSAL, { code: "CODE_OPERATION_FORBIDDEN" }) ]) {
+
+        const calls = newCalls();
+        const log = capturingLog();
+        const { service } = makeService({ calls, log, refuse: (attempt) => ((attempt.method === "fetchLockRule") ? failure : undefined) });
+
+        // eslint-disable-next-line no-await-in-loop
+        assert.deepEqual(await service.routedLockRule({ deviceId: UAH_ID, direct: directRead(calls), doorId: DOOR_HUB }), DIRECT_RULE, failure.name);
+        assert.deepEqual(calls.direct, ["read"], failure.name + ": the direct half answered the read");
+        assert.deepEqual(warnings(log), [], failure.name + ": and nothing closed the official path");
+
+        // eslint-disable-next-line no-await-in-loop
+        await service.routedUnlock({ actor: { id: "a1", name: "Automation" }, deviceId: UAH_ID, direct: direct(calls, "unlock"), doorId: DOOR_HUB });
+
+        assert.deepEqual(calls.unlocks, [{ call: {}, id: DOOR_HUB, opts: { actor: { id: "a1", name: "Automation" } } }],
+          failure.name + ": the attributed unlock went official");
+      }
+    });
+
+    test("throws a refused permission as it arrived for a read with no direct half, closing nothing", async () => {
+
+      /* A read of a door other than the handle's own has no direct half, so a refusal of its permission has nowhere to fall back to. It is no verdict on the door
+       * commands, so it closes nothing, and the caller reads the refusal as the controller answered it.
+       */
+      for(const refusal of [ new AccessAuthorizationError(TOKEN_FORBIDDEN, { identity: "token", statusCode: 403 }),
+        new AccessApiError(ENVELOPE_REFUSAL, { code: "CODE_OPERATION_FORBIDDEN" }) ]) {
+
+        const calls = newCalls();
+        const log = capturingLog();
+        const { service } = makeService({ calls, log, refuse: (attempt) => ((attempt.method === "fetchLockRule") ? refusal : undefined) });
+
+        // eslint-disable-next-line no-await-in-loop
+        await assert.rejects(async () => service.routedLockRule({ deviceId: UAH_ID, doorId: DOOR_HUB }), (error: unknown) => {
+
+          assert.ok(Object.is(error, refusal), refusal.name + ": the refusal reaches the caller as it arrived");
+
+          return true;
+        });
+        assert.deepEqual(warnings(log), [], refusal.name + ": and closes nothing");
+
+        // eslint-disable-next-line no-await-in-loop
+        await service.routedUnlock({ deviceId: UAH_ID, direct: direct(calls, "unlock"), doorId: DOOR_HUB });
+
+        assert.deepEqual(calls.unlocks, [{ call: {}, id: DOOR_HUB, opts: {} }], refusal.name + ": a door command after it still went official");
+      }
+    });
+
+    test("keeps the official read after a refused door permission closes the official path to door commands", async () => {
+
+      // The door commands need the permission to act on a door and the read only the one to view it, so a closure of door commands leaves the read where it was.
+      const calls = newCalls();
+      const log = capturingLog();
+      const { service } = makeService({ calls, log,
+        refuse: (attempt) => ((attempt.method === "unlock") ? new AccessAuthorizationError(TOKEN_FORBIDDEN, { identity: "token", statusCode: 403 }) : undefined) });
+
+      await service.routedUnlock({ deviceId: UAH_ID, direct: direct(calls, "unlock"), doorId: DOOR_HUB });
+
+      assert.equal(warnings(log).length, 1, "the refused unlock closed the official path to door commands");
+      assert.deepEqual(await service.routedLockRule({ deviceId: UAH_ID, direct: directRead(calls), doorId: DOOR_HUB }), OFFICIAL_RULE);
+      assert.deepEqual(calls.lockRuleReads, [{ call: {}, id: DOOR_HUB }], "the read went official");
+      assert.deepEqual(calls.direct, ["unlock"], "and only the refused unlock took the direct path");
+    });
+
+    test("closes the official path to every command on a rejected token, as any routed command does", async () => {
+
+      // A rejected token is refused whatever it asks, so the read's refusal speaks for every routed command after it, which the direct half's answer does not change.
+      const calls = newCalls();
+      const log = capturingLog();
+      const { service } = makeService({ calls, log, refuse: () => new AccessAuthError(TOKEN_REFUSED, { identity: "token", statusCode: 401 }) });
+
+      assert.deepEqual(await service.routedLockRule({ deviceId: UAH_ID, direct: directRead(calls), doorId: DOOR_HUB }), DIRECT_RULE);
+      assert.deepEqual(warnings(log).map((entry) => entry.params), [[{ identity: "token", statusCode: 401 }]], "the closure was reported once");
+
+      await assert.rejects(async () => service.routedUnlock({ actor: { id: "a1", name: "Automation" }, deviceId: UAH_ID, direct: direct(calls, "unlock"),
+        doorId: DOOR_HUB }), { message: /no longer available to this session/, name: "AccessCapabilityError" });
+    });
+
+    test("names a floor the read meets under a closure of door commands for what it is, rather than the door commands' permission", async () => {
+
+      /* The read keeps its official path under a closure of door commands, so a read of a door it has no direct half for reaches the capability error only on a
+       * refusal of its own, here a firmware floor. The door commands' refused permission says nothing about the read, so the error does not name it.
+       */
+      const calls = newCalls();
+      const refusals: Partial<Record<OfficialAttempt["method"], Error>> = { fetchLockRule: new AccessApiError("too old", { code: "CODE_DEVICE_API_NOT_SUPPORTED" }),
+        unlock: new AccessAuthorizationError(TOKEN_FORBIDDEN, { identity: "token", statusCode: 403 }) };
+      const { service } = makeService({ calls, refuse: (attempt) => refusals[attempt.method] });
+
+      await service.routedUnlock({ deviceId: UAH_ID, direct: direct(calls, "unlock"), doorId: DOOR_HUB });
+
+      await assert.rejects(async () => service.routedLockRule({ deviceId: UAH_ID, doorId: DOOR_HUB }), {
+
+        message: "This UniFi Access client cannot carry a lock rule read for door \"Test Name 11\", because that operation requires the official API, which this " +
+          "client has no working path to (connected in dual mode).",
+        name: "AccessCapabilityError"
+      });
+    });
   });
 
   test("closes on the direct path wherever the client holds one, including under a direct-only override", async () => {
@@ -1041,6 +1145,31 @@ describe("the session revocation latch", () => {
     await assert.rejects(async () => service.routedUnlock({ actor: { id: "a1", name: "Automation" }, deviceId: UAH_ID, direct: direct(calls, "unlock"),
       doorId: DOOR_HUB }), AccessCapabilityError);
   });
+
+  // Every door command needs the door permission, so a refusal of that permission on any of them closes the door commands, not on the unlock alone.
+  test("closes door commands when a lock-rule write is refused the door permission, and takes its direct half", async () => {
+
+    const calls = newCalls();
+    const log = capturingLog();
+    const { service } = makeService({ calls, log, refuse: (attempt) => ((attempt.method === "setLockRule") ?
+      new AccessAuthorizationError(TOKEN_FORBIDDEN, { identity: "token", statusCode: 403 }) : undefined) });
+
+    await service.routedSetLockRule({ deviceId: UAH_ID, direct: direct(calls, "reset"), doorId: DOOR_HUB, rule: { type: "reset" } });
+
+    assert.deepEqual(calls.direct, ["reset"]);
+    assert.equal(warnings(log).length, 1);
+  });
+
+  test("closes door commands when a stop is refused the door permission, refusing with the door-permission reason", async () => {
+
+    const calls = newCalls();
+    const log = capturingLog();
+    const { service } = makeService({ calls, log, refuse: (attempt) => ((attempt.method === "unlock") ?
+      new AccessAuthorizationError(TOKEN_FORBIDDEN, { identity: "token", statusCode: 403 }) : undefined) });
+
+    await assert.rejects(async () => service.routedStop({ deviceId: UAH_ID, doorId: DOOR_HUB }), { message: /door commands need/, name: "AccessCapabilityError" });
+    assert.equal(warnings(log).length, 1);
+  });
 });
 
 describe("what is not a capability verdict", () => {
@@ -1069,6 +1198,17 @@ describe("what is not a capability verdict", () => {
 
     await assert.rejects(async () => service.routedUnlock({ deviceId: UAH_ID, direct: direct(calls, "unlock"), doorId: DOOR_HUB }), /the socket closed/);
     assert.deepEqual(calls.direct, []);
+  });
+
+  test("propagates a lock-rule write's official timeout as itself rather than repeating the write on its direct half", async () => {
+
+    // A lock rule put in force is an act on the door, and a write that timed out may already have taken, so a timeout is no reason to send it a second time.
+    const calls = newCalls();
+    const { service } = makeService({ calls, refuse: () => new AccessTimeoutError("The request timed out.", { elapsedMs: 3500 }) });
+
+    await assert.rejects(async () => service.routedSetLockRule({ deviceId: UAH_ID, direct: direct(calls, "reset"), doorId: DOOR_HUB, rule: { type: "reset" } }),
+      AccessTimeoutError);
+    assert.deepEqual(calls.direct, [], "the write was not issued a second time on the direct path");
   });
 
   test("never lets a raw capability code reach the caller in auto mode", async () => {

@@ -14,6 +14,7 @@ import { accessBootstrap2026Fixture, accessControllerInfoFixture } from "../prot
 import { describe, test } from "node:test";
 import { ACCESS_API_ERROR_LIMIT } from "../settings.ts";
 import { AccessClient } from "./client.ts";
+import type { AccessDeviceContext } from "../devices/context.ts";
 import type { AccessEventPacket } from "../types/index.ts";
 import type { AccessLogging } from "../logging.ts";
 import type { AccessWireEvent } from "../protocol/events.ts";
@@ -752,6 +753,32 @@ describe("AccessClient.connect", () => {
 
       assert.deepEqual(bodies, [JSON.stringify({ "device_id": READER_ID, "request_id": ring.payload.request_id, "response": "denied", "user_id": account.id,
         "user_name": account.username })]);
+    });
+
+    test("the account a handle's context reads clears when the client is disposed", async () => {
+
+      const { agent, pool } = mockController();
+      const account = { id: "00000000-0000-4000-8000-0000000000a1", username: "Test Name 1" };
+
+      interceptLogin(pool);
+      pool.intercept({ method: "GET", path: CONTROLLER_PATH }).reply(200, controllerBody());
+      pool.intercept({ method: "GET", path: TOPOLOGY_PATH }).reply(200, topologyBody());
+      pool.intercept({ method: "GET", path: SELF_PATH }).reply(200, JSON.stringify({ ...account, "scopes": ["edit:access.device"] }));
+
+      const captured = await connectCapturing(agent);
+
+      await using client = captured.client;
+
+      /* A handle minted while the client was live keeps the context the client built, and the context reads the account through to the session on every call. The
+       * context is package-internal and held on the handle for its own subclasses, so the row reads it through Reflect rather than widening the handle's surface.
+       */
+      const context = Reflect.get(present(client.device(READER_ID), "the reader"), "ctx") as AccessDeviceContext;
+
+      assert.deepEqual(context.account(), account, "the context reads the account connect's privilege check recorded");
+
+      await client[Symbol.asyncDispose]();
+
+      assert.equal(context.account(), null, "disposal ends the session, and the account with it");
     });
 
     test("a throwing rawPacket listener is logged through the client's logger while the frame still reaches the store and the packet rail", async () => {

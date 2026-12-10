@@ -97,7 +97,8 @@ export function directPathServes(capabilities: Pick<AccessCapabilities, "mode" |
 
 /* How far a closure of the official path reaches: every command, or the door commands alone. A controller with no official API refuses whatever it is asked, and so does
  * one that rejected the token - a token refused the door listing counts as rejected, because every token must be allowed to read it - so each closes the path to every
- * command, while a refused permission speaks only for the commands that need it, and every door command needs the same one.
+ * command, while a refused permission speaks only for the commands that need it. Every door command needs the same one, the permission to act on a door, which the
+ * lock-rule read beside them does not: the read needs only the permission to view a door.
  */
 type OfficialPathReach = "door" | "every";
 
@@ -353,10 +354,18 @@ type RoutedCommandKind = "accessMethod" | "close" | "lockRule" | "lockRuleRead" 
 
 /* The commands an official failure other than a verdict still sends on to their direct half, because issuing one a second time leaves the device as issuing it
  * once would. Switching an access method sets a state rather than performing an act, so a write the official path may or may not have applied is safe to make
- * again on the other path. A door command performs an act - an unlock that timed out may already have opened the door - so a door command falls back on the
- * capability verdicts alone, and a failure that is not one propagates as itself rather than becoming a second attempt.
+ * again on the other path, and the lock-rule read performs no act at all, so asking again on the other path changes nothing. A door command performs an act - an
+ * unlock that timed out may already have opened the door - so a door command falls back on the capability verdicts alone, and a failure that is not one propagates
+ * as itself rather than becoming a second attempt.
  */
-const REPEAT_SAFE_KINDS: ReadonlySet<RoutedCommandKind> = new Set<RoutedCommandKind>(["accessMethod"]);
+const REPEAT_SAFE_KINDS: ReadonlySet<RoutedCommandKind> = new Set<RoutedCommandKind>([ "accessMethod", "lockRuleRead" ]);
+
+/* The commands that need the permission to act on a door, which a door command's refused permission closes the official path over. The lock-rule read addresses a
+ * door as they do and needs only the permission to view one, so its refusal is a verdict on none of them and a closure of door commands leaves the read its official
+ * path. The set is keyed by kind, as the floor memo and the repeat set are, because the door a command addresses is carried by the read as well and so cannot tell
+ * the two apart.
+ */
+const DOOR_PERMISSION_KINDS: ReadonlySet<RoutedCommandKind> = new Set<RoutedCommandKind>([ "close", "lockRule", "stop", "unlock" ]);
 
 /* What an official half answers when its call settles without a throw: `carried` when the official path carried the command, or `omitted` when the device's
  * official surface establishes no reading of what the command addresses, which sends the command on to its direct half as a capability verdict does. The
@@ -422,12 +431,13 @@ type RoutedOfficialOperation = RoutedOfficialDeviceOperation | RoutedOfficialDoo
 /* One routing decision, in either shape a command can have: with an official half offered, or without. */
 type RoutedOperation = RoutedDirectOperation | RoutedOfficialOperation;
 
-/* Whether a command with an official half is a door command, read from the door it addresses: the one marker every door shape carries and the device shape lacks. A
- * refused door permission closes the official path to each command this answers yes for, so the fold that records that closure and the gate that reads it ask it here.
+/* Whether a command needs the permission to act on a door, read from its kind. A refused door permission closes the official path to each command this answers yes
+ * for, so the fold that records that closure, the gate that reads it, and the refusal that names it ask it here. A command with no official half carries no kind,
+ * and answers no.
  */
-function isDoorCommand(operation: RoutedOfficialOperation): operation is RoutedOfficialDoorOperation {
+function needsDoorPermission(operation: { readonly kind?: RoutedCommandKind | undefined }): boolean {
 
-  return operation.doorId !== undefined;
+  return (operation.kind !== undefined) && DOOR_PERMISSION_KINDS.has(operation.kind);
 }
 
 /**
@@ -447,11 +457,13 @@ function isDoorCommand(operation: RoutedOfficialOperation): operation is RoutedO
  * controller can also refuse the token on a routed call after accepting it at connect, rejecting it outright or refusing it a permission, and on a client with a direct
  * path to fall back to, each refusal closes the official path as far as it speaks: a rejected token - and a token refused the door listing counts as one, because
  * every token must be allowed to read it - is one this library cannot use whatever it asks, so it closes the path to every command, and a door command's refused
- * permission is the one every door command needs, so it closes the path to door commands and leaves the access-method write its official write and read-back.
- * A permission refused to an access-method write closes nothing, because that write needs a permission no door command does, so the refusal speaks for the write
- * alone. A client with nowhere else to go keeps the refusal as the error it arrived as, because the token is then the one thing to fix. Once seen, a revocation
- * holds for this client's life - a later refusal that speaks for more widens it, and nothing narrows or lifts it partway through - so it is latched rather than
- * re-probed on every command, and a fresh connect is what re-derives it.
+ * permission is the one every door command needs, the permission to act on a door, so it closes the path to door commands and leaves the access-method write its
+ * official write and read-back and the lock-rule read its official read. A permission refused to an access-method write or to the lock-rule read closes nothing,
+ * because the write needs a permission no door command does and the read needs only the one to view a door, so the refusal speaks for that call alone: it takes
+ * its direct half as a call safe to repeat, and a read of a door it has no direct half for throws the refusal as it arrived. A client with nowhere else to go
+ * keeps the refusal as the error it arrived as, because the token is then the one thing to fix. Once seen, a revocation holds for this client's life - a later
+ * refusal that speaks for more widens it, and nothing narrows or lifts it partway through - so it is latched rather than re-probed on every command, and a fresh
+ * connect is what re-derives it.
  *
  * Both verdicts govern ROUTED commands only. A consumer calling the facade directly gets that channel's own typed errors, which is that channel's contract and not
  * something this should reach into.
@@ -599,14 +611,17 @@ export class AccessRoutingService implements AccessRoutingView {
   /**
    * Read the lock rule in force on a door on whichever path can carry the read.
    *
-   * The read routes as the rule it reads is written: the official path where one is available, and the direct path otherwise. It does so under a kind of its own,
-   * so a firmware floor the read meets is remembered against the read alone and never closes the official path to the write.
+   * The read takes the official path where one is available, and the direct path otherwise, under a kind of its own. A firmware floor the read meets is remembered
+   * against the read alone and never closes the official path to the write, and the read needs only the permission to view a door, so a refusal of that permission
+   * closes nothing and a closure of door commands leaves the read its official path. A read performs no act, so an official failure that is no capability verdict,
+   * a refused permission among them, is answered from the direct half where the read has one.
    *
    * @param request - The door, the device driving it, and the direct-path read when the door has one.
    *
    * @returns The rule in force, in the official shape whichever path answered.
    *
-   * @throws {@link AccessCapabilityError} when no available path can carry the read.
+   * @throws {@link AccessCapabilityError} when no available path can carry the read, or the official failure as itself, a refused permission among them, when the
+   *   read has no direct half to take instead.
    */
   async routedLockRule(request: AccessRoutedLockRuleReadRequest): Promise<AccessOfficialLockRule> {
 
@@ -694,9 +709,11 @@ export class AccessRoutingService implements AccessRoutingView {
    *
    * Official first where the map, the latch, the override, and the floor recorded for this command on this device all allow it; the direct path where the command has
    * one and the client is not held away from it; and the capability error where neither is left. The capability refusals are caught here and nowhere else, and so is
-   * the token rejected or refused a permission on a client the direct path can serve, which keeps a raw result code from ever reaching a consumer as the answer to a
-   * routed call, and a refused token from failing a command the credentials could have carried. An official half answering that the device's official surface
-   * establishes no reading of what the command addresses sends the command on the same way a capability refusal does.
+   * the token rejected, or refused the permission door commands need, on a client the direct path can serve, which keeps a raw result code from reaching a consumer
+   * as the answer to a routed command, and a refused token from failing a command the credentials could have carried. A permission refused to a call that needs one
+   * of its own, the access-method write or the lock-rule read, is no verdict on the path: the call is safe to repeat, so it takes its direct half below, and a read
+   * of a door with no direct half throws the refusal as it arrived. An official half answering that the device's official surface establishes no reading of what
+   * the command addresses sends the command on the same way a capability refusal does.
    *
    * Any other official failure is a genuine fault about this request and propagates as itself, with one exception: a command safe to repeat is issued on its
    * direct half instead, on a client whose direct path can take it, with the failure logged at debug so it is not lost. A decline and a cancellation - the caller's
@@ -755,7 +772,7 @@ export class AccessRoutingService implements AccessRoutingView {
      * gives, because it is what the controller said about this command on this device.
      */
     throw new AccessCapabilityError("This UniFi Access client cannot carry " + operation.operation + " for " + this.#targetOf(operation) + ", because " +
-      (omitted ? "this device's official settings report no enabled or disabled state for that method" : this.#absenceReason()) + " (connected in " +
+      (omitted ? "this device's official settings report no enabled or disabled state for that method" : this.#absenceReason(operation)) + " (connected in " +
       this.#capabilities.mode + " mode).");
   }
 
@@ -805,12 +822,13 @@ export class AccessRoutingService implements AccessRoutingView {
   }
 
   /* The facade to use for this command on this device, or null when the official path is not available to it. Every gate that can close the official path is read here,
-   * in the order that costs least: the connect-time map and the override are constants, the latch is a field read against whether the command is a door command, because
-   * a closure of door commands leaves every other command its official path, and only the floor memo needs a state read.
+   * in the order that costs least: the connect-time map and the override are constants, the latch is a field read against whether the command needs the door
+   * permission, because a closure of door commands leaves every other command its official path, the lock-rule read among them, and only the floor memo needs a
+   * state read.
    */
   #officialFor(operation: RoutedOfficialOperation): Nullable<AccessOfficialRoutingSurface> {
 
-    if((this.#official === null) || !this.#capabilities.official || (this.#reach === "every") || ((this.#reach === "door") && isDoorCommand(operation)) ||
+    if((this.#official === null) || !this.#capabilities.official || (this.#reach === "every") || ((this.#reach === "door") && needsDoorPermission(operation)) ||
       (this.#capabilities.override === "direct-only")) {
 
       return null;
@@ -847,11 +865,12 @@ export class AccessRoutingService implements AccessRoutingView {
      * thing to fix, rather than a capability error on every call after it.
      *
      * A refused permission speaks for the permission the refused call needs, which is what keeps that reading to the door commands. Every door command needs the same
-     * one, so a door command's refusal is a verdict on every door command after it, and it closes the path to door commands alone, leaving the access-method write its
-     * official write and the read-back only that path takes. An access-method write needs one no door command does, so its refusal says nothing about them: it closes
-     * nothing, and the write reaches its direct half as a command safe to repeat. A rejected token - and a token refused the door listing counts as one, because
-     * every token must be allowed to read it - is one this library cannot use whatever it asks, so it closes the path to every command whichever command drew it,
-     * widening a closure of door commands already in force.
+     * one, the permission to act on a door, so a door command's refusal is a verdict on every door command after it, and it closes the path to door commands alone,
+     * leaving the access-method write its official write and the read-back only that path takes, and the lock-rule read its official read. An access-method write
+     * needs one no door command does, and the lock-rule read only the permission to view a door, so the refusal of either says nothing about the door commands: it
+     * closes nothing, and the call reaches its direct half as one safe to repeat, or, for a read of a door with no direct half, is thrown as it arrived. A rejected
+     * token - and a token refused the door listing counts as one, because every token must be allowed to read it - is one this library cannot use whatever it asks,
+     * so it closes the path to every command whichever command drew it, widening a closure of door commands already in force.
      *
      * The firmware floor comes last, and speaks for one command on one device rather than for the path.
      */
@@ -863,7 +882,7 @@ export class AccessRoutingService implements AccessRoutingView {
       return true;
     }
 
-    if(this.#directServes && (isIdentityRefusal(error) || (isPrivilegeRefusal(error) && isDoorCommand(operation)))) {
+    if(this.#directServes && (isIdentityRefusal(error) || (isPrivilegeRefusal(error) && needsDoorPermission(operation)))) {
 
       this.#closeOfficialPath({ context: (error instanceof AccessApiError) ? { code: error.code } : { identity: error.identity, statusCode: error.statusCode },
         reach: isIdentityRefusal(error) ? "every" : "door", refusal: error.message });
@@ -928,13 +947,13 @@ export class AccessRoutingService implements AccessRoutingView {
     return "device \"" + ((device === undefined) ? target.deviceId : deviceDisplayName(device)) + "\"";
   }
 
-  /* Why no path was left, in the words the capability error reports. The overrides are named ahead of everything else because a client held to one channel is refusing
-   * something it could otherwise do, which is a different thing for a consumer to read than a client that never had the channel at all.
+  /* Why no path was left for a command, in the words the capability error reports. The overrides are named ahead of everything else because a client held to one
+   * channel is refusing something it could otherwise do, which is a different thing for a consumer to read than a client that never had the channel at all.
    *
    * The official-only arm is worded to cover both ways that choice leaves nothing: an operation the official API models nowhere, and one it models perfectly well but
    * refused for the addressed device. Naming only the first would misdescribe the second, where the API can express the operation and simply would not.
    */
-  #absenceReason(): string {
+  #absenceReason(operation: RoutedOperation): string {
 
     switch(this.#capabilities.override) {
 
@@ -952,16 +971,17 @@ export class AccessRoutingService implements AccessRoutingView {
          * it closed the official path to every command or to door commands alone; a client with no credentials at all is the next; and the generic arm covers a client
          * that simply never had a working official path.
          *
-         * The door arm needs no operation to know it speaks for a door command. A closure of door commands arises only where the direct path serves, and there every
-         * device command and every command the direct path alone carries takes its direct half, so the only command that reaches this under it is a door command the
-         * direct path cannot express: an attributed or entry-direction unlock, a stop, or a lock rule write or read only the official API carries.
+         * The door arm speaks only for a command the closure reaches. A closure of door commands arises only where the direct path serves, and there every device
+         * command and every command the direct path alone carries takes its direct half, so the door command that reaches this under it is one the direct path cannot
+         * express: an attributed or entry-direction unlock, a stop, or a lock rule write only the official API carries. The lock-rule read keeps its official path under
+         * that closure, so a read of a door it has no direct half for reaches this only on a refusal of its own, a firmware floor, which the arms after it describe.
          */
         if(this.#reach === "every") {
 
           return "the official API is no longer available to this session on this controller";
         }
 
-        if(this.#reach === "door") {
+        if((this.#reach === "door") && needsDoorPermission(operation)) {
 
           return "the official API refused this session's token the permission door commands need";
         }
