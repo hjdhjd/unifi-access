@@ -440,7 +440,7 @@ export class AccessDevice extends Projection<AccessStateDevice> {
    * than the device: a suffix-based shape could not express them. Each caller builds its URL from the endpoints module, which is where those shapes live.
    *
    * The body is a tri-state, and the distinction is on the wire. Omitting it sends `{}`, which is what a parameterless command sends; passing an object sends that
-   * object; passing `null` sends no body at all, which is what one command's field-proven shape requires. `GET` and `HEAD` never carry a body whatever is passed.
+   * object; passing `null` sends no body at all, which is what a door command carrying a query parameter sends. `GET` and `HEAD` never carry a body whatever is passed.
    * No headers are set here: the transport stamps the content type on every request it sends as its own single decision, so repeating it would be a second place
    * that decides what a request declares.
    *

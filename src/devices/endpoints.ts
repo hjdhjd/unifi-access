@@ -2,6 +2,7 @@
  *
  * endpoints.ts: The single source of truth for the Access device and location REST endpoint URLs.
  */
+import type { AccessOfficialDoorEntryMethod, AccessOfficialDoorUnlockOptions } from "../official/spaces.ts";
 import { ACCESS_API_PATH_PREFIX } from "../settings.ts";
 
 /* The base every builder below composes from. It is a private function rather than a repeated literal so the controller address and the application path meet in
@@ -132,22 +133,39 @@ export function doorbellReplyEndpoint(host: string, id: string, kind: "reader" |
 }
 
 /**
- * The endpoint that unlocks a door, or closes one that is held open.
+ * What a door command adds to the door's unlock resource: a gate control command, or which approach of a double-driveway gate an unlock is for. The controller's
+ * own web interface sends one or the other and never both, and each member is declared only beside the other's absence, so the two cannot be written together.
+ *
+ * Each vocabulary is the official surface's own union, because the direct parameters take the same words the published API documents for its unlock.
+ *
+ * @category Devices
+ */
+export type AccessDoorCommand = { controlCmd: NonNullable<AccessOfficialDoorUnlockOptions["controlCmd"]>; entryMethod?: never } |
+  { controlCmd?: never; entryMethod: AccessOfficialDoorEntryMethod };
+
+/**
+ * The endpoint that unlocks a door, or carries a door command to it.
  *
  * The resource is the door rather than the hardware driving it, which is what lets one multi-door hub address each of its doors independently - the device endpoint
- * could only name the hub. Passing `"close"` adds the control parameter that ends an unlock rather than beginning one.
+ * could only name the hub. A command adds its one query parameter: `control_cmd` for a gate control command - the close that ends an unlock, and a gate's open and
+ * stop - or `entry_method` for the approach of a double-driveway gate an unlock is for.
  *
  * @param host       - The controller's URL authority: the address without a scheme, an IPv6 literal bracketed and any port kept.
  * @param locationId - The door's `unique_id`.
- * @param command    - Pass `"close"` to close the door rather than unlock it.
+ * @param command    - The door command to carry, or nothing for a plain unlock.
  *
  * @returns The fully-qualified endpoint URL.
  *
  * @category Devices
  */
-export function locationUnlockEndpoint(host: string, locationId: string, command?: "close"): string {
+export function locationUnlockEndpoint(host: string, locationId: string, command?: AccessDoorCommand): string {
 
   const url = apiBase(host) + "/location/" + locationId + "/unlock";
 
-  return (command === undefined) ? url : url + "?control_cmd=" + command;
+  if(command === undefined) {
+
+    return url;
+  }
+
+  return url + ((command.controlCmd !== undefined) ? "?control_cmd=" + command.controlCmd : "?entry_method=" + command.entryMethod);
 }

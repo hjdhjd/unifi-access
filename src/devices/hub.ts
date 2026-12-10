@@ -7,6 +7,7 @@ import type { AccessTerminalInput, AccessTerminalInputFacts } from "../protocol/
 import { deviceLockEndpoint, locationUnlockEndpoint, lockRuleEndpoint } from "./endpoints.ts";
 import { portBindings as readPortBindings, terminalInput as readTerminalInput, selectDoorStates } from "../state/selectors.ts";
 import { AccessDevice } from "./device.ts";
+import type { AccessDoorCommand } from "./endpoints.ts";
 import type { AccessDoorStateEntry } from "../types/index.ts";
 import type { AccessPortBinding } from "../protocol/port-bindings.ts";
 import { AccessProtocolError } from "../errors.ts";
@@ -146,8 +147,12 @@ export class AccessHub extends AccessDevice {
    * credential account. Set `api` at connect to hold it to one channel.
    *
    * Supplying `actor` is what makes an automation legible in the controller's logs and webhook deliveries as the automation rather than as whatever it
-   * authenticated with, and `entryMethod` is which of a double-driveway gate's two approaches the unlock is for. Only the official API can express either one, so
-   * an unlock carrying one has no direct-path fallback and a client without a working official path refuses it rather than quietly dropping what it cannot say.
+   * authenticated with. Only the official API can express it, so an attributed unlock has no direct-path fallback and a client without a working official path
+   * refuses it rather than quietly dropping what it cannot say.
+   *
+   * `entryMethod` is which of a double-driveway gate's two approaches the unlock is for, and both paths carry it: the official unlock's own option, and on the direct
+   * path the `entry_method` parameter on the door's own resource with no body, which is the request the controller's own web interface sends for it. No capture or
+   * gate hardware confirms either, so what a gate makes of it is what field reports will establish.
    *
    * On a token-only client this projection exists over the official inventory, and this unlock takes the official path - the only path such a client holds. So does its
    * `close`, which reaches that path as the gate control command.
@@ -174,7 +179,7 @@ export class AccessHub extends AccessDevice {
 
       ...((opts.actor !== undefined) && { actor: opts.actor }),
       deviceId: this.hubId,
-      direct: async (): Promise<void> => this.#directUnlock(doorId, opts),
+      direct: async (): Promise<void> => this.#directDoorCommand(doorId, (opts.entryMethod === undefined) ? undefined : { entryMethod: opts.entryMethod }, opts),
       doorId,
       ...((opts.entryMethod !== undefined) && { entryMethod: opts.entryMethod }),
       ...((opts.signal !== undefined) && { signal: opts.signal })
@@ -188,9 +193,12 @@ export class AccessHub extends AccessDevice {
    * The request carries the `control_cmd=close` query parameter and deliberately no body at all, where the unlock on the same resource carries an empty JSON body and
    * no parameter. That is the field-proven shape for this command, proven from hardware rather than from a capture, so no recorded specimen confirms it.
    *
-   * **Which API carries this depends on the client.** Every client holding a direct path takes the hardware-proven command above. A client with none - one holding only
-   * a token, or one held to the official API - reaches the published API's gate control command instead, which the reference documents for UA Hub Gate hardware in
-   * three-button mode on UniFi Access 4.2.16 or later and no capture confirms on other door families.
+   * **Which API carries this depends on the client and on what is asked.** An unattributed close on a client holding a direct path takes the hardware-proven command
+   * above. A client with none - one holding only a token, or one held to the official API - reaches the published API's gate control command instead, which the
+   * reference documents for UA Hub Gate hardware in three-button mode on UniFi Access 4.2.16 or later and no capture confirms on other door families.
+   *
+   * Supplying `actor` attributes the close as it does an unlock, and only the official API can express it, so an attributed close takes the gate control command
+   * alone even on a client holding a direct path, and a client without a working official path refuses it rather than quietly dropping what it cannot say.
    *
    * **Close belongs to gate hardware.** A door hub refuses the command on both APIs - field-verified against live hardware - which fits the functional split:
    * a gate has a close motion to command, and a door's lock does not. Ending a held-open unlock on a door hub is {@link AccessHub.setLockRule} with the
@@ -199,27 +207,54 @@ export class AccessHub extends AccessDevice {
    * The door closed is this handle's own unless `doorId` names another. Both paths take the target as given - the direct command's own door resource and the
    * official control command's door argument alike - because which doors exist is the controller's to say rather than this library's.
    *
-   * @param opts - Which door to close, and an optional abort signal.
+   * @param opts - Who to attribute the close to, which door to close, and an optional abort signal.
    *
-   * @throws {@link AccessCapabilityError} when the client holds no direct path and its official rail is absent, revoked, or refused for this device,
-   *   {@link AccessApiError} when the controller accepts the request but reports the close unsuccessful, the classified `FatalError` on a non-2xx, or a
-   *   transport-level `AccessError` on failure.
+   * @throws {@link AccessCapabilityError} when no available path can carry the close as asked, {@link AccessApiError} when the controller accepts the
+   *   request but reports the close unsuccessful, the classified `FatalError` on a non-2xx, or a transport-level `AccessError` on failure.
    */
-  async close(opts: { doorId?: string; signal?: AbortSignal } = {}): Promise<void> {
+  async close(opts: { actor?: AccessOfficialDoorUnlockActor; doorId?: string; signal?: AbortSignal } = {}): Promise<void> {
 
     const ownDoor = this.doorId;
     const doorId = opts.doorId ?? ownDoor;
 
     await this.ctx.routing.routedClose({
 
+      ...((opts.actor !== undefined) && { actor: opts.actor }),
       deviceId: this.hubId,
-      direct: async (): Promise<void> => {
+      direct: async (): Promise<void> => this.#directDoorCommand(doorId, { controlCmd: "close" }, opts),
+      doorId,
+      ...((opts.signal !== undefined) && { signal: opts.signal })
+    });
+  }
 
-        const response = await this.dispatch(locationUnlockEndpoint(this.ctx.host, doorId, "close"),
-          { body: null, method: "PUT", ...((opts.signal !== undefined) && { signal: opts.signal }) });
+  /**
+   * Open this hub's gate: the motion a three-button gate's close reverses and its stop halts.
+   *
+   * **Which API carries this depends on the client and on what is asked.** The official path takes it where one is available: the published API's gate control
+   * command, which the reference documents for UA Hub Gate hardware in three-button mode on UniFi Access 4.2.16 or later. The direct path takes it otherwise: the
+   * `control_cmd=open` parameter on the door's own resource with no body, which is the request the controller's own web interface sends. No capture or gate hardware
+   * confirms either, so what a gate, or any other hardware, makes of it is what field reports will establish.
+   *
+   * Supplying `actor` attributes the open as it does an unlock, and only the official API can express it, so an attributed open has no direct-path fallback and a
+   * client without a working official path refuses it rather than quietly dropping what it cannot say.
+   *
+   * The door opened is this handle's own unless `doorId` names another, and both paths take the target as given, as {@link AccessHub.close} does.
+   *
+   * @param opts - Who to attribute the open to, which door to open, and an optional abort signal.
+   *
+   * @throws {@link AccessCapabilityError} when no available path can carry the open as asked, {@link AccessApiError} when the controller refuses it in its own
+   *   vocabulary, the classified `FatalError` on a non-2xx, or a transport-level `AccessError` on failure.
+   */
+  async open(opts: { actor?: AccessOfficialDoorUnlockActor; doorId?: string; signal?: AbortSignal } = {}): Promise<void> {
 
-        this.requireDomainSuccess(response, DOOR_COMMAND_REFUSED);
-      },
+    const ownDoor = this.doorId;
+    const doorId = opts.doorId ?? ownDoor;
+
+    await this.ctx.routing.routedOpen({
+
+      ...((opts.actor !== undefined) && { actor: opts.actor }),
+      deviceId: this.hubId,
+      direct: async (): Promise<void> => this.#directDoorCommand(doorId, { controlCmd: "open" }, opts),
       doorId,
       ...((opts.signal !== undefined) && { signal: opts.signal })
     });
@@ -228,23 +263,34 @@ export class AccessHub extends AccessDevice {
   /**
    * Halt this hub's gate mid-transition, leaving it where it stands rather than completing the travel it is running.
    *
-   * The reference documents this command for UA Hub Gate hardware in three-button mode on UniFi Access 4.2.16 or later, and no capture confirms it, so what other
-   * hardware makes of it is what field reports will establish. It is official-only: the Access application's own resource has no proven stop spelling, and this library
-   * does not invent direct-API behavior, so a client with no working official path refuses rather than approximating.
+   * **Which API carries this depends on the client and on what is asked.** The official path takes it where one is available: the published API's gate control
+   * command, which the reference documents for UA Hub Gate hardware in three-button mode on UniFi Access 4.2.16 or later. The direct path takes it otherwise: the
+   * `control_cmd=stop` parameter on the door's own resource with no body, which is the request the controller's own web interface sends. No capture or gate hardware
+   * confirms either, so what a gate, or any other hardware, makes of it is what field reports will establish.
+   *
+   * Supplying `actor` attributes the stop as it does an unlock, and only the official API can express it, so an attributed stop has no direct-path fallback and a
+   * client without a working official path refuses it rather than quietly dropping what it cannot say.
    *
    * Which gate is halted is this handle's own door unless `doorId` names another.
    *
-   * @param opts - Which door to halt, and an optional abort signal.
+   * @param opts - Who to attribute the stop to, which door to halt, and an optional abort signal.
    *
-   * @throws {@link AccessCapabilityError} when no available path can carry the stop, {@link AccessApiError} when the controller refuses it in its own
+   * @throws {@link AccessCapabilityError} when no available path can carry the stop as asked, {@link AccessApiError} when the controller refuses it in its own
    *   vocabulary, the classified `FatalError` on a non-2xx, or a transport-level `AccessError` on failure.
    */
-  async stop(opts: { doorId?: string; signal?: AbortSignal } = {}): Promise<void> {
+  async stop(opts: { actor?: AccessOfficialDoorUnlockActor; doorId?: string; signal?: AbortSignal } = {}): Promise<void> {
 
     const ownDoor = this.doorId;
     const doorId = opts.doorId ?? ownDoor;
 
-    await this.ctx.routing.routedStop({ deviceId: this.hubId, doorId, ...((opts.signal !== undefined) && { signal: opts.signal }) });
+    await this.ctx.routing.routedStop({
+
+      ...((opts.actor !== undefined) && { actor: opts.actor }),
+      deviceId: this.hubId,
+      direct: async (): Promise<void> => this.#directDoorCommand(doorId, { controlCmd: "stop" }, opts),
+      doorId,
+      ...((opts.signal !== undefined) && { signal: opts.signal })
+    });
   }
 
   /**
@@ -370,13 +416,17 @@ export class AccessHub extends AccessDevice {
     return scope.doorId;
   }
 
-  // The unlock as the Access application's own endpoint expresses it, handed to the routing decision as the fallback it may or may not take. It lives here rather
-  // than inline so that the routed method above reads as the routing it is. The door arrives as an argument because the verb resolves its target once for both
-  // paths, and this is where the direct path spends that resolution.
-  async #directUnlock(doorId: string, opts: { signal?: AbortSignal }): Promise<void> {
+  /* A door command as the Access application's own endpoint expresses it, handed to the routing decision as the direct half it may or may not take. It lives here
+   * rather than inline so that each routed method above reads as the routing it is. The door arrives as an argument because each verb resolves its target once for
+   * both paths, and this is where the direct path spends that resolution.
+   *
+   * A plain unlock sends the empty JSON body its field-proven request carries. A command carrying a parameter sends no body at all: that is the close's field-proven
+   * request, and the request the controller's own web interface sends for an open, a stop and an entry direction alike.
+   */
+  async #directDoorCommand(doorId: string, command: AccessDoorCommand | undefined, opts: { signal?: AbortSignal }): Promise<void> {
 
-    const response = await this.dispatch(locationUnlockEndpoint(this.ctx.host, doorId),
-      { method: "PUT", ...((opts.signal !== undefined) && { signal: opts.signal }) });
+    const response = await this.dispatch(locationUnlockEndpoint(this.ctx.host, doorId, command),
+      { method: "PUT", ...((command !== undefined) && { body: null }), ...((opts.signal !== undefined) && { signal: opts.signal }) });
 
     this.requireDomainSuccess(response, DOOR_COMMAND_REFUSED);
   }

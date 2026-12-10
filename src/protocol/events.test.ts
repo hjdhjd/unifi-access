@@ -7,8 +7,8 @@
  */
 import type { AccessBootstrapConfig, AccessEventPacket, DeepWirePartial } from "../types/index.ts";
 import { DEVICE_FIELD_EXCLUSIONS, DEVICE_FIELD_MAP, DEVICE_FIELD_PROJECTIONS, DEVICE_NOTIFICATION_MEMBERS, DOOR_STATE_FACT_GUARDS, LOCATION_FIELD_EXCLUSIONS,
-  LOCATION_FIELD_MAP, LOCATION_NOTIFICATION_MEMBERS, ORIGINAL_DEVICE_FIELD_EXCLUSIONS, ORIGINAL_LOCATION_FIELD_EXCLUSIONS, classifyPacket,
-  isAccessEventPacket, isWiredDoorbellRing } from "./events.ts";
+  LOCATION_FIELD_MAP, LOCATION_NOTIFICATION_MEMBERS, ORIGINAL_DEVICE_FIELD_EXCLUSIONS, ORIGINAL_LOCATION_FIELD_EXCLUSIONS, UNCAPTURED_DOOR_STATE_FACTS,
+  classifyPacket, isAccessEventPacket, isWiredDoorbellRing } from "./events.ts";
 import { DOORBELL_ID, DOOR_HUB, DOOR_MINI, DOOR_ULTRA, FLOOR_2026, MINI_ID, READER_ID, UAH_ID, ULTRA_ID, capturedPackets, classifyAs,
   findPacket } from "./capture.helpers.ts";
 import { describe, test } from "node:test";
@@ -77,15 +77,36 @@ function hasAdmissibleEntry(value: unknown): boolean {
       Object.entries(members).every(([ name, type ]) => ((value as Record<string, unknown>)[name] === undefined) ||
         (typeof (value as Record<string, unknown>)[name] === type)) && Object.keys(members).some((name) => (value as Record<string, unknown>)[name] !== undefined);
 
+    // An operator carries each of its members in its type where present, and its reader list may arrive as null.
+    const operators = record["operators"];
+    const isOperator = (operator: unknown): boolean => {
+
+      if((typeof operator !== "object") || (operator === null) || Array.isArray(operator)) {
+
+        return false;
+      }
+
+      const members = operator as Record<string, unknown>;
+      const readers = members["reader_ids"];
+      const types = { "direction": "string", "is_gate_button": "boolean", "lock": "string", "operator": "string" };
+      const typed = Object.entries(types).every(([ name, type ]) => (members[name] === undefined) || (typeof members[name] === type));
+
+      return typed && ((readers === undefined) || (readers === null) || (Array.isArray(readers) && readers.every((reader) => typeof reader === "string")));
+    };
+
     const shaped = (!stated("alarms") || (Array.isArray(alarms) && alarms.every((alarm) => typeof (alarm as Record<string, unknown>)["type"] === "string"))) &&
       (!stated("dps") || (typeof record["dps"] === "string")) && (!stated("dps_connected") || (typeof record["dps_connected"] === "boolean")) &&
       (!stated("emergency") || sparse(record["emergency"], { "hardware": "string", "software": "string" })) &&
+      (!stated("enable") || (typeof record["enable"] === "boolean")) && (!stated("hub_gate_door_mode") || (typeof record["hub_gate_door_mode"] === "string")) &&
       (!stated("is_unavailable") || (typeof record["is_unavailable"] === "boolean")) && (!stated("lock") || (typeof record["lock"] === "string")) &&
+      (!stated("manually_action_button_number") || (typeof record["manually_action_button_number"] === "number")) &&
+      (!stated("operators") || (Array.isArray(operators) && operators.every(isOperator))) &&
       (!stated("remain_unlock") || sparse(record["remain_unlock"], { "state": "string", "type": "string", "until": "number" })) &&
+      (!stated("unlock_schedule") || (typeof record["unlock_schedule"] === "string")) &&
       (!stated("unlock_suspend") || ((typeof suspend?.["status"] === "string") && (typeof suspend["unlock_type"] === "string")));
 
-    const anyFact = stated("alarms") || stated("dps") || stated("dps_connected") || stated("emergency") || stated("is_unavailable") || stated("lock") ||
-      stated("remain_unlock") || stated("unlock_suspend");
+    const anyFact = [ "alarms", "dps", "dps_connected", "emergency", "enable", "hub_gate_door_mode", "is_unavailable", "lock", "manually_action_button_number",
+      "operators", "remain_unlock", "unlock_schedule", "unlock_suspend" ].some(stated);
 
     return (typeof record["location_id"] === "string") && anyFact && shaped;
   });
@@ -130,8 +151,8 @@ describe("classifyPacket over the captured corpus", () => {
 
   test("classifies every captured packet to its expected kind and never throws", () => {
 
-    assert.equal(capturedPackets.length, 82, "the corpus is the 2026 ambient window, the 2024 and historical specimens, and the interactive, door-state, " +
-      "official-socket, tamper, and lock-rule capture windows");
+    assert.equal(capturedPackets.length, 83, "the corpus is the 2026 ambient window, the 2024 and historical specimens, and the interactive, door-state, " +
+      "official-socket, tamper, lock-rule, and port-binding capture windows");
 
     for(const packet of capturedPackets) {
 
@@ -388,12 +409,9 @@ describe("v2 location payload translation", () => {
 
 describe("the newer dialect's field census", () => {
 
-  test("every field a captured payload carries is admitted or declared, and every declaration is observed", () => {
+  // Every field the captured payloads carry, per dialect: each carrier's own payload, and the door-state entries both carriers deliver.
+  const carriedFields = (): { device: Set<string>; entry: Set<string>; location: Set<string> } => {
 
-    /* Two directions per dialect, which is what makes this a gate rather than a description. A field the controller starts sending is in neither list and fails
-     * here rather than reaching consumers on the raw rail with nothing noticing; a declared name no captured payload carries is a claim with no specimen behind
-     * it. The door-state entries both carriers deliver get the same reading, against the door identity and the fact table admission itself is written from.
-     */
     const carried = { device: new Set<string>(), entry: new Set<string>(), location: new Set<string>() };
     const collect = (into: Set<string>, value: unknown): void => {
 
@@ -447,6 +465,19 @@ describe("the newer dialect's field census", () => {
       }
     }
 
+    return carried;
+  };
+
+  test("every field a captured payload carries is admitted or declared, and every declaration is observed", () => {
+
+    /* Two directions per dialect, which is what makes this a gate rather than a description. A field the controller starts sending is in neither list and fails
+     * here rather than reaching consumers on the raw rail with nothing noticing; a declared name no captured payload carries is a claim with no specimen behind
+     * it. The door-state entries both carriers deliver get the same reading, against the door identity and the fact table admission itself is written from. The
+     * one exemption is the entry's named set of facts declared from the controller's own definitions, which the second direction alone leaves out and the row
+     * below holds absent from every captured entry.
+     */
+    const carried = carriedFields();
+
     /* What each dialect declares: an allowlist's wire names, the device's projection table, and the exclusion set together, and for an entry the door identity
      * beside every fact a report may state.
      */
@@ -457,12 +488,30 @@ describe("the newer dialect's field census", () => {
       location: new Set([ ...Object.keys(LOCATION_FIELD_MAP), ...LOCATION_FIELD_EXCLUSIONS ])
     };
 
+    const exempt: ReadonlySet<string> = UNCAPTURED_DOOR_STATE_FACTS;
+    const observable = { ...declared, entry: new Set([...declared.entry].filter((name) => !exempt.has(name))) };
     const missing = (from: Set<string>, against: Set<string>): string[] => [...from].filter((name) => !against.has(name)).sort();
 
     for(const dialect of [ "device", "entry", "location" ] as const) {
 
       assert.deepEqual(missing(carried[dialect], declared[dialect]), [], "the " + dialect + " census carries a field that is neither admitted nor declared");
-      assert.deepEqual(missing(declared[dialect], carried[dialect]), [], "the " + dialect + " census declares a name no captured payload carries");
+      assert.deepEqual(missing(observable[dialect], carried[dialect]), [], "the " + dialect + " census declares a name no captured payload carries");
+    }
+  });
+
+  test("the census exempts the gate and schedule facts alone, each a declared fact no captured entry carries", () => {
+
+    /* The exemption is written out here rather than read back, so a name added to it fails this row instead of quietly widening what the census lets through, and
+     * each exempt name is held absent from the corpus, so the capture that first carries one fails here and retires its exemption rather than hiding behind it.
+     */
+    const carried = carriedFields();
+
+    assert.deepEqual([...UNCAPTURED_DOOR_STATE_FACTS].sort(), [ "enable", "hub_gate_door_mode", "manually_action_button_number", "operators", "unlock_schedule" ]);
+
+    for(const name of UNCAPTURED_DOOR_STATE_FACTS) {
+
+      assert.ok(Object.hasOwn(DOOR_STATE_FACT_GUARDS, name), name + " is a fact the entry declares");
+      assert.equal(carried.entry.has(name), false, name + " is carried by a captured entry, so its exemption is retired");
     }
   });
 
@@ -1146,6 +1195,52 @@ describe("door-state classification", () => {
 
       assert.equal(classifyPacket(withStates([{ ...entryOf(deviceCarrier), "remain_unlock": rule }]))?.kind, "deviceChanged", JSON.stringify(rule));
     }
+  });
+
+  test("an entry carrying the gate and schedule facts in the shapes the controller's definitions marshal them is admitted with each, and each alone is a report", () => {
+
+    /* No capture carries these, so the shapes are the definitions': the schedule and the gate mode strings, the enable flag a boolean, the button count a number,
+     * and each operator a record carrying every member, as the definitions always send one, its reader list arriving as null where the controller holds none.
+     */
+    const operators = [ { "direction": "in", "is_gate_button": true, "lock": "locked", "operator": "oper1", "reader_ids": null },
+      { "direction": "out", "is_gate_button": false, "lock": "unlocked", "operator": "oper2", "reader_ids": [READER_ID] } ];
+    const gate = { "enable": true, "hub_gate_door_mode": "2_2", "manually_action_button_number": 3, operators, "unlock_schedule": "" };
+    const entry = { ...entryOf(deviceCarrier), ...gate };
+    const event = classifyPacket(withStates([entry]));
+
+    assert.equal(event?.kind, "doorStateChanged");
+    assert.deepEqual(event.states[0], entry, "every fact reaches the admitted entry as it arrived");
+
+    for(const [ member, fact ] of Object.entries(gate)) {
+
+      assert.equal(classifyPacket(withStates([{ "location_id": DOOR_MINI, [member]: fact }]))?.kind, "doorStateChanged", member + " alone states a fact");
+    }
+  });
+
+  test("a gate or schedule fact of another shape rejects the entry, an operator's members and its reader list among them", () => {
+
+    const malformed: [ string, unknown ][] = [ [ "enable", "yes" ], [ "hub_gate_door_mode", 2 ], [ "manually_action_button_number", "3" ],
+      [ "unlock_schedule", false ], [ "operators", "oper1" ], [ "operators", ["oper1"] ], [ "operators", [{ "operator": 1 }] ],
+      [ "operators", [{ "is_gate_button": "yes" }] ], [ "operators", [{ "lock": 0 }] ], [ "operators", [{ "direction": [] }] ],
+      [ "operators", [{ "reader_ids": "reader" }] ], [ "operators", [{ "reader_ids": [7] }] ] ];
+
+    for(const [ member, fact ] of malformed) {
+
+      assert.equal(classifyPacket(withStates([{ ...entryOf(deviceCarrier), [member]: fact }]))?.kind, "deviceChanged", member + " " + JSON.stringify(fact));
+    }
+  });
+
+  test("the port-binding window's device update reports its door's state and leaves its port extension out of the device's payload", () => {
+
+    const packet = findPacket((entry) => (entry.event === "access.data.v2.device.update") && isPlainObject(entry.data) &&
+      (entry.data["port_extension"] !== undefined), "the port-binding window's device update");
+    const event = classifyPacket(packet);
+
+    assert.equal(event?.kind, "doorStateChanged");
+    assert.equal(event.states[0].location_id, DOOR_MINI);
+    assert.deepEqual(event.states[0].remain_unlock, { "state": "locked", "type": "keep_lock", "until": 3680199856 });
+    assert.equal(event.device?.id, MINI_ID);
+    assert.equal(Object.hasOwn(event.device.payload, "port_extension"), false, "the binding restatement reaches stored state at the next refresh instead");
   });
 
   test("the lock-rule window's location update reports the rule its door is held by", () => {

@@ -411,9 +411,12 @@ unlock presents: `unlock` begins, this ends.
 The request carries the `control_cmd=close` query parameter and deliberately no body at all, where the unlock on the same resource carries an empty JSON body and
 no parameter. That is the field-proven shape for this command, proven from hardware rather than from a capture, so no recorded specimen confirms it.
 
-**Which API carries this depends on the client.** Every client holding a direct path takes the hardware-proven command above. A client with none - one holding only
-a token, or one held to the official API - reaches the published API's gate control command instead, which the reference documents for UA Hub Gate hardware in
-three-button mode on UniFi Access 4.2.16 or later and no capture confirms on other door families.
+**Which API carries this depends on the client and on what is asked.** An unattributed close on a client holding a direct path takes the hardware-proven command
+above. A client with none - one holding only a token, or one held to the official API - reaches the published API's gate control command instead, which the
+reference documents for UA Hub Gate hardware in three-button mode on UniFi Access 4.2.16 or later and no capture confirms on other door families.
+
+Supplying `actor` attributes the close as it does an unlock, and only the official API can express it, so an attributed close takes the gate control command
+alone even on a client holding a direct path, and a client without a working official path refuses it rather than quietly dropping what it cannot say.
 
 **Close belongs to gate hardware.** A door hub refuses the command on both APIs - field-verified against live hardware - which fits the functional split:
 a gate has a close motion to command, and a door's lock does not. Ending a held-open unlock on a door hub is [AccessHub.setLockRule](#setlockrule) with the
@@ -426,7 +429,8 @@ official control command's door argument alike - because which doors exist is th
 
 | Parameter | Type | Description |
 | ------ | ------ | ------ |
-| `opts?` | \{ `doorId?`: `string`; `signal?`: `AbortSignal`; \} | Which door to close, and an optional abort signal. |
+| `opts?` | \{ `actor?`: [`AccessOfficialDoorUnlockActor`](AccessOfficialDoorUnlockActor.md); `doorId?`: `string`; `signal?`: `AbortSignal`; \} | Who to attribute the close to, which door to close, and an optional abort signal. |
+| `opts.actor?` | [`AccessOfficialDoorUnlockActor`](AccessOfficialDoorUnlockActor.md) | - |
 | `opts.doorId?` | `string` | - |
 | `opts.signal?` | `AbortSignal` | - |
 
@@ -436,9 +440,8 @@ official control command's door argument alike - because which doors exist is th
 
 #### Throws
 
-[AccessCapabilityError](../classes/AccessCapabilityError.md) when the client holds no direct path and its official rail is absent, revoked, or refused for this device,
-  [AccessApiError](../classes/AccessApiError.md) when the controller accepts the request but reports the close unsuccessful, the classified `FatalError` on a non-2xx, or a
-  transport-level `AccessError` on failure.
+[AccessCapabilityError](../classes/AccessCapabilityError.md) when no available path can carry the close as asked, [AccessApiError](../classes/AccessApiError.md) when the controller accepts the
+  request but reports the close unsuccessful, the classified `FatalError` on a non-2xx, or a transport-level `AccessError` on failure.
 
 ***
 
@@ -552,6 +555,44 @@ An async iterable of this projection, yielding once per change.
 #### Inherited from
 
 [`AccessDevice`](AccessDevice.md).[`observe`](AccessDevice.md#observe)
+
+***
+
+### open()
+
+```ts
+open(opts?): Promise<void>;
+```
+
+Open this hub's gate: the motion a three-button gate's close reverses and its stop halts.
+
+**Which API carries this depends on the client and on what is asked.** The official path takes it where one is available: the published API's gate control
+command, which the reference documents for UA Hub Gate hardware in three-button mode on UniFi Access 4.2.16 or later. The direct path takes it otherwise: the
+`control_cmd=open` parameter on the door's own resource with no body, which is the request the controller's own web interface sends. No capture or gate hardware
+confirms either, so what a gate, or any other hardware, makes of it is what field reports will establish.
+
+Supplying `actor` attributes the open as it does an unlock, and only the official API can express it, so an attributed open has no direct-path fallback and a
+client without a working official path refuses it rather than quietly dropping what it cannot say.
+
+The door opened is this handle's own unless `doorId` names another, and both paths take the target as given, as [AccessHub.close](#close) does.
+
+#### Parameters
+
+| Parameter | Type | Description |
+| ------ | ------ | ------ |
+| `opts?` | \{ `actor?`: [`AccessOfficialDoorUnlockActor`](AccessOfficialDoorUnlockActor.md); `doorId?`: `string`; `signal?`: `AbortSignal`; \} | Who to attribute the open to, which door to open, and an optional abort signal. |
+| `opts.actor?` | [`AccessOfficialDoorUnlockActor`](AccessOfficialDoorUnlockActor.md) | - |
+| `opts.doorId?` | `string` | - |
+| `opts.signal?` | `AbortSignal` | - |
+
+#### Returns
+
+`Promise`\<`void`\>
+
+#### Throws
+
+[AccessCapabilityError](../classes/AccessCapabilityError.md) when no available path can carry the open as asked, [AccessApiError](../classes/AccessApiError.md) when the controller refuses it in its own
+  vocabulary, the classified `FatalError` on a non-2xx, or a transport-level `AccessError` on failure.
 
 ***
 
@@ -716,9 +757,13 @@ stop(opts?): Promise<void>;
 
 Halt this hub's gate mid-transition, leaving it where it stands rather than completing the travel it is running.
 
-The reference documents this command for UA Hub Gate hardware in three-button mode on UniFi Access 4.2.16 or later, and no capture confirms it, so what other
-hardware makes of it is what field reports will establish. It is official-only: the Access application's own resource has no proven stop spelling, and this library
-does not invent direct-API behavior, so a client with no working official path refuses rather than approximating.
+**Which API carries this depends on the client and on what is asked.** The official path takes it where one is available: the published API's gate control
+command, which the reference documents for UA Hub Gate hardware in three-button mode on UniFi Access 4.2.16 or later. The direct path takes it otherwise: the
+`control_cmd=stop` parameter on the door's own resource with no body, which is the request the controller's own web interface sends. No capture or gate hardware
+confirms either, so what a gate, or any other hardware, makes of it is what field reports will establish.
+
+Supplying `actor` attributes the stop as it does an unlock, and only the official API can express it, so an attributed stop has no direct-path fallback and a
+client without a working official path refuses it rather than quietly dropping what it cannot say.
 
 Which gate is halted is this handle's own door unless `doorId` names another.
 
@@ -726,7 +771,8 @@ Which gate is halted is this handle's own door unless `doorId` names another.
 
 | Parameter | Type | Description |
 | ------ | ------ | ------ |
-| `opts?` | \{ `doorId?`: `string`; `signal?`: `AbortSignal`; \} | Which door to halt, and an optional abort signal. |
+| `opts?` | \{ `actor?`: [`AccessOfficialDoorUnlockActor`](AccessOfficialDoorUnlockActor.md); `doorId?`: `string`; `signal?`: `AbortSignal`; \} | Who to attribute the stop to, which door to halt, and an optional abort signal. |
+| `opts.actor?` | [`AccessOfficialDoorUnlockActor`](AccessOfficialDoorUnlockActor.md) | - |
 | `opts.doorId?` | `string` | - |
 | `opts.signal?` | `AbortSignal` | - |
 
@@ -736,7 +782,7 @@ Which gate is halted is this handle's own door unless `doorId` names another.
 
 #### Throws
 
-[AccessCapabilityError](../classes/AccessCapabilityError.md) when no available path can carry the stop, [AccessApiError](../classes/AccessApiError.md) when the controller refuses it in its own
+[AccessCapabilityError](../classes/AccessCapabilityError.md) when no available path can carry the stop as asked, [AccessApiError](../classes/AccessApiError.md) when the controller refuses it in its own
   vocabulary, the classified `FatalError` on a non-2xx, or a transport-level `AccessError` on failure.
 
 ***
@@ -784,8 +830,12 @@ which is the routing default; on a client holding both identities that means the
 credential account. Set `api` at connect to hold it to one channel.
 
 Supplying `actor` is what makes an automation legible in the controller's logs and webhook deliveries as the automation rather than as whatever it
-authenticated with, and `entryMethod` is which of a double-driveway gate's two approaches the unlock is for. Only the official API can express either one, so
-an unlock carrying one has no direct-path fallback and a client without a working official path refuses it rather than quietly dropping what it cannot say.
+authenticated with. Only the official API can express it, so an attributed unlock has no direct-path fallback and a client without a working official path
+refuses it rather than quietly dropping what it cannot say.
+
+`entryMethod` is which of a double-driveway gate's two approaches the unlock is for, and both paths carry it: the official unlock's own option, and on the direct
+path the `entry_method` parameter on the door's own resource with no body, which is the request the controller's own web interface sends for it. No capture or
+gate hardware confirms either, so what a gate makes of it is what field reports will establish.
 
 On a token-only client this projection exists over the official inventory, and this unlock takes the official path - the only path such a client holds. So does its
 `close`, which reaches that path as the gate control command.

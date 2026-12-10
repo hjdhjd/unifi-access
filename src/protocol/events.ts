@@ -20,8 +20,8 @@
  * @module AccessEvents
  */
 import type { AccessBootstrapConfig, AccessControllerConfig, AccessDeviceConfigPayload, AccessDeviceEntryConfigPayload, AccessDoorStateAlarm,
-  AccessDoorStateEmergency, AccessDoorStateEntry, AccessDoorStateRemainUnlock, AccessDoorStateSuspend, AccessEventDoorbellCancel, AccessEventDoorbellRing,
-  AccessEventPacket, AccessEventTamperAlert, AccessKnownJsonValue, AccessLocationConfig, DeepWirePartial, Nullable } from "../types/index.ts";
+  AccessDoorStateEmergency, AccessDoorStateEntry, AccessDoorStateOperator, AccessDoorStateRemainUnlock, AccessDoorStateSuspend, AccessEventDoorbellCancel,
+  AccessEventDoorbellRing, AccessEventPacket, AccessEventTamperAlert, AccessKnownJsonValue, AccessLocationConfig, DeepWirePartial, Nullable } from "../types/index.ts";
 import type { AccessStateDevice, AccessStateDoor } from "./reducer.ts";
 import { accessMethodValue, readAccessMethodValue } from "./vocabulary.ts";
 import { isPlainObject } from "./plain-object.ts";
@@ -100,7 +100,9 @@ export const ORIGINAL_DEVICE_FIELD_EXCLUSIONS: ReadonlySet<string> = new Set([ "
  * state that nothing reads. `category` and `direction` have no bootstrap counterpart at all. The dialect further sends structured state the bootstrap document
  * models nowhere: `location_states` carries per-door lock and DPS state, which is translated into the door-state event rather than merged here, because it
  * describes doors rather than the device reporting them; `wire_state` carries the wiring terminals, which has nothing to reconcile it against and so reaches
- * consumers on the raw packet rail like every other unlisted field.
+ * consumers on the raw packet rail like every other unlisted field. `port_extension` restates the device's port bindings, each port's door beside its settings, in a
+ * shape of its own keyed by port name, and no capture in hand is of a multi-port hub, so how it lands on a multi-port hub's extensions is unproven: a
+ * change of binding reaches stored state at the next refresh rather than being projected here.
  */
 export const DEVICE_FIELD_MAP = {
 
@@ -134,7 +136,7 @@ export const DEVICE_FIELD_PROJECTIONS = {
  * starts sending fails that census rather than dropping in silence. The reasons live in the paragraph above the allowlist.
  */
 export const DEVICE_FIELD_EXCLUSIONS: ReadonlySet<string> = new Set([ "alias", "cap", "category", "connected_hub_id", "direction", "location_states", "mac", "name",
-  "revision", "settings", "start_time", "version", "wire_state" ]);
+  "port_extension", "revision", "settings", "start_time", "version", "wire_state" ]);
 
 /* The members a location notification of either dialect may write to a stored location record, on the device declaration's terms: the newer dialect's table below
  * translates into it, the original dialect's payload is admitted through it name for name, and the criterion is the same - the newer dialect's equivalence-confirmed
@@ -663,6 +665,25 @@ function isDoorStateSuspend(value: unknown): value is AccessDoorStateSuspend {
   return isPlainObject(value) && (typeof value["status"] === "string") && (typeof value["unlock_type"] === "string");
 }
 
+/* The members of one operator a gate drives, with the guard each present member is read by, typed as the controller's own definitions marshal them. Every member
+ * is optional, as every entry member is, and the definitions send the reader list as null where they hold none, so that reading is admitted beside a list.
+ */
+const OPERATOR_ROWS = [ [ "direction", isString ], [ "is_gate_button", isBoolean ], [ "lock", isString ], [ "operator", isString ],
+  [ "reader_ids", isReaderIds ] ] as const;
+
+// Whether a value is the operator list a gate's entry may carry: a list of records, each of whose present members is in its shape.
+function isDoorStateOperators(value: unknown): value is AccessDoorStateOperator[] {
+
+  return Array.isArray(value) && value.every((operator) => isPlainObject(operator) &&
+    OPERATOR_ROWS.every(([ member, isShaped ]) => (operator[member] === undefined) || isShaped(operator[member])));
+}
+
+// Whether a value is an operator's reader list: a list of reader identities, or null where the controller holds no list.
+function isReaderIds(value: unknown): value is Nullable<string[]> {
+
+  return (value === null) || (Array.isArray(value) && value.every(isString));
+}
+
 // The primitive shapes the fact table reads, as predicates so every row of the table reads its member the same way.
 function isString(value: unknown): value is string {
 
@@ -689,11 +710,23 @@ export const DOOR_STATE_FACT_GUARDS = {
   "dps": isString,
   "dps_connected": isBoolean,
   "emergency": isDoorStateEmergency,
+  "enable": isBoolean,
+  "hub_gate_door_mode": isString,
   "is_unavailable": isBoolean,
   "lock": isString,
+  "manually_action_button_number": isNumber,
+  "operators": isDoorStateOperators,
   "remain_unlock": isDoorStateRemainUnlock,
+  "unlock_schedule": isString,
   "unlock_suspend": isDoorStateSuspend
 } as const satisfies Record<Exclude<keyof AccessDoorStateEntry, "location_id">, (value: unknown) => boolean>;
+
+/* The facts the entry declares from the controller's own type definitions rather than from a capture: the gate members and the schedule members, which no captured
+ * report carries. The classifier's census holds every other declared fact against a captured entry, and these alone are exempt from that direction. Its absence row
+ * holds each of them absent from every captured entry, so the capture that first carries one fails that row and retires the exemption.
+ */
+export const UNCAPTURED_DOOR_STATE_FACTS: ReadonlySet<keyof typeof DOOR_STATE_FACT_GUARDS> = new Set<keyof typeof DOOR_STATE_FACT_GUARDS>([ "enable",
+  "hub_gate_door_mode", "manually_action_button_number", "operators", "unlock_schedule" ]);
 
 // The table as rows, walked once per entry. Hoisted so admission allocates nothing on the packet path.
 const DOOR_STATE_FACT_ROWS = Object.entries(DOOR_STATE_FACT_GUARDS);

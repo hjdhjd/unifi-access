@@ -143,6 +143,13 @@ export interface AccessEventTamperAlertInterface {
  *
  * `remain_unlock` is the lock rule the door reports itself held by, captured on the location carrier of UniFi Access 4.3.24 beside the door's own lock and position.
  *
+ * The gate members and the schedule members are declared from the controller's own type definitions rather than from a capture, and no capture in hand carries
+ * any of them, so each is typed as those definitions marshal it and no value of any is known. `hub_gate_door_mode` is a gate's operating mode, absent on hardware
+ * that is no gate: the controller's own web interface reads a door as a gate when it is set to anything but `none`, offers an entry direction in mode `1_2`, and in
+ * mode `2_2` reads `manually_action_button_number` to offer open and close, or open, stop and close. `operators` describes the operators a gate drives, and
+ * `unlock_schedule` and `enable` are the definitions' schedule string and enable flag. Which buttons a consumer offers for a gate is policy this library holds no
+ * opinion about, so these members are published as the controller reports them.
+ *
  * Every member but the door's own identity is optional, which describes what an entry's source established rather than a sparse wire. A door hub reports the whole
  * record on every notification, so an entry born from one of its reports carries them all, while hardware this library holds no capture of may report fewer members and
  * its entries carry what it sent. An entry can also be seeded at connect from what a controller's other surfaces answer about a door, and those surfaces answer less:
@@ -157,11 +164,30 @@ export interface AccessDoorStateEntryInterface {
   dps?: string;
   dps_connected?: boolean;
   emergency?: AccessDoorStateEmergencyInterface;
+  enable?: boolean;
+  hub_gate_door_mode?: string;
   is_unavailable?: boolean;
   location_id: string;
   lock?: string;
+  manually_action_button_number?: number;
+  operators?: AccessDoorStateOperatorInterface[];
   remain_unlock?: AccessDoorStateRemainUnlockInterface;
+  unlock_schedule?: string;
   unlock_suspend?: AccessDoorStateSuspendInterface;
+}
+
+/**
+ * A description of one operator a gate drives, declared from the controller's own type definitions with no capture in hand, each member under the name and type
+ * those definitions give it. The definitions send every member, `reader_ids` as `null` where they hold no list at all, and each is optional here for the reason
+ * every other entry member is: a report states what its source established.
+ */
+export interface AccessDoorStateOperatorInterface {
+
+  direction?: string;
+  is_gate_button?: boolean;
+  lock?: string;
+  operator?: string;
+  reader_ids?: Nullable<string[]>;
 }
 
 /**
@@ -243,6 +269,9 @@ export type AccessDoorStateEmergency = AccessDoorStateEmergencyInterface;
 
 /** @see {@link AccessDoorStateEntryInterface} */
 export type AccessDoorStateEntry = AccessDoorStateEntryInterface;
+
+/** @see {@link AccessDoorStateOperatorInterface} */
+export type AccessDoorStateOperator = AccessDoorStateOperatorInterface;
 
 /** @see {@link AccessDoorStateRemainUnlockInterface} */
 export type AccessDoorStateRemainUnlock = AccessDoorStateRemainUnlockInterface;

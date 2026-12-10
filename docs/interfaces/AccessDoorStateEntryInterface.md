@@ -20,6 +20,13 @@ suspension means the condition has cleared.
 
 `remain_unlock` is the lock rule the door reports itself held by, captured on the location carrier of UniFi Access 4.3.24 beside the door's own lock and position.
 
+The gate members and the schedule members are declared from the controller's own type definitions rather than from a capture, and no capture in hand carries
+any of them, so each is typed as those definitions marshal it and no value of any is known. `hub_gate_door_mode` is a gate's operating mode, absent on hardware
+that is no gate: the controller's own web interface reads a door as a gate when it is set to anything but `none`, offers an entry direction in mode `1_2`, and in
+mode `2_2` reads `manually_action_button_number` to offer open and close, or open, stop and close. `operators` describes the operators a gate drives, and
+`unlock_schedule` and `enable` are the definitions' schedule string and enable flag. Which buttons a consumer offers for a gate is policy this library holds no
+opinion about, so these members are published as the controller reports them.
+
 Every member but the door's own identity is optional, which describes what an entry's source established rather than a sparse wire. A door hub reports the whole
 record on every notification, so an entry born from one of its reports carries them all, while hardware this library holds no capture of may report fewer members and
 its entries carry what it sent. An entry can also be seeded at connect from what a controller's other surfaces answer about a door, and those surfaces answer less:
@@ -36,8 +43,13 @@ reporting a condition.
 | <a id="dps"></a> `dps?` | `string` |
 | <a id="dps_connected"></a> `dps_connected?` | `boolean` |
 | <a id="emergency"></a> `emergency?` | [`AccessDoorStateEmergencyInterface`](AccessDoorStateEmergencyInterface.md) |
+| <a id="enable"></a> `enable?` | `boolean` |
+| <a id="hub_gate_door_mode"></a> `hub_gate_door_mode?` | `string` |
 | <a id="is_unavailable"></a> `is_unavailable?` | `boolean` |
 | <a id="location_id"></a> `location_id` | `string` |
 | <a id="lock"></a> `lock?` | `string` |
+| <a id="manually_action_button_number"></a> `manually_action_button_number?` | `number` |
+| <a id="operators"></a> `operators?` | [`AccessDoorStateOperatorInterface`](AccessDoorStateOperatorInterface.md)[] |
 | <a id="remain_unlock"></a> `remain_unlock?` | [`AccessDoorStateRemainUnlockInterface`](AccessDoorStateRemainUnlockInterface.md) |
+| <a id="unlock_schedule"></a> `unlock_schedule?` | `string` |
 | <a id="unlock_suspend"></a> `unlock_suspend?` | [`AccessDoorStateSuspendInterface`](AccessDoorStateSuspendInterface.md) |

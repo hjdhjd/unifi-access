@@ -6,7 +6,7 @@
  */
 import { AccessAbortedError, AccessApiError, AccessAuthError, AccessAuthorizationError, AccessCapabilityError, AccessDeclinedError, AccessNetworkError,
   AccessRequestError, AccessThrottledError, AccessTimeoutError, formatErrorChain } from "../errors.ts";
-import type { AccessCapabilities, AccessOfficialRoutingSurface } from "./routing.ts";
+import type { AccessCapabilities, AccessOfficialRoutingSurface, AccessRoutedDoorControlRequest } from "./routing.ts";
 import type { AccessOfficialAccessMethods, AccessOfficialDeviceSettings, AccessOfficialDeviceSettingsUpdate } from "../official/devices.ts";
 import type { AccessOfficialDoorUnlockOptions, AccessOfficialLockRule } from "../official/spaces.ts";
 import type { CapturingLog, TestLogEntry } from "homebridge-plugin-utils/testing";
@@ -211,7 +211,7 @@ describe("the routing decision", () => {
     assert.deepEqual(credentialCalls.direct, [], "and nothing was issued on the path that cannot express it");
   });
 
-  test("carries the entry direction onto the official call, and refuses an entry-direction unlock with no official path", async () => {
+  test("carries the entry direction onto the official call, and takes the direct half with it on a client with no official path", async () => {
 
     const calls = newCalls();
     const { service } = makeService({ calls });
@@ -219,17 +219,24 @@ describe("the routing decision", () => {
     await service.routedUnlock({ deviceId: UAH_ID, direct: direct(calls, "unlock"), doorId: DOOR_HUB, entryMethod: "in" });
 
     assert.deepEqual(calls.unlocks, [{ call: {}, id: DOOR_HUB, opts: { entryMethod: "in" } }]);
-    assert.deepEqual(calls.direct, [], "the direct endpoint cannot say which approach was taken, so it was never offered");
+    assert.deepEqual(calls.direct, [], "the official path carried it, so the direct half was not taken");
 
-    // The other polarity: an entry direction has no direct expression either, so a client without the official path refuses rather than dropping it.
+    // The other polarity: the direct expression the devices tier supplies carries the direction itself, so a client without the official path takes it.
     const credentialCalls = newCalls();
     const credential = makeService({ calls: credentialCalls, capabilities: { mode: "credential", official: false }, official: false });
 
-    // The refusal names the unlock by what made it official-only.
-    await assert.rejects(async () => credential.service.routedUnlock({ deviceId: UAH_ID, direct: direct(credentialCalls, "unlock"), doorId: DOOR_HUB,
+    await credential.service.routedUnlock({ deviceId: UAH_ID, direct: direct(credentialCalls, "unlock"), doorId: DOOR_HUB, entryMethod: "out" });
+
+    assert.deepEqual(credentialCalls.direct, ["unlock"]);
+
+    // A client holding neither path refuses it, naming the unlock by the direction it carries.
+    const neitherCalls = newCalls();
+    const neither = makeService({ calls: neitherCalls, capabilities: { mode: "token" }, official: false });
+
+    await assert.rejects(async () => neither.service.routedUnlock({ deviceId: UAH_ID, direct: direct(neitherCalls, "unlock"), doorId: DOOR_HUB,
       entryMethod: "out" }), { message: /an unlock carrying an entry direction/, name: "AccessCapabilityError" });
 
-    assert.deepEqual(credentialCalls.direct, []);
+    assert.deepEqual(neitherCalls.direct, []);
   });
 
   test("carries an actor and an entry direction together, and names the attribution when both travel on a refused unlock", async () => {
@@ -550,8 +557,8 @@ describe("the capability error's message", () => {
         refuse: () => new AccessApiError("not supported", { code: "CODE_OTHERS_UID_ADOPTED_NOT_SUPPORTED" }), target: /for door "Test Name 11"/ },
       { capabilities: { mode: "dual" }, issue: attributedUnlock, label: "door commands closed", official: true, operation: /an unlock attributed to an actor/,
         reason: /door commands/, refuse: () => new AccessAuthorizationError(TOKEN_FORBIDDEN, { identity: "token", statusCode: 403 }), target: /for door "Test Name 11"/ },
-      { capabilities: { mode: "credential", official: false }, issue: entryDirectionUnlock, label: "entry direction with no official path", official: false,
-        operation: /an unlock carrying an entry direction/, reason: /requires the official API/, target: /for door "Test Name 11"/ }
+      { capabilities: { mode: "token" }, issue: entryDirectionUnlock, label: "entry direction with neither path", official: false,
+        operation: /an unlock carrying an entry direction/, reason: /holds no credentials/, target: /for door "Test Name 11"/ }
     ];
 
     for(const arm of arms) {
@@ -603,9 +610,10 @@ describe("the capability error's message", () => {
     const calls = newCalls();
     const { service } = makeService({ calls, capabilities: { mode: "credential", official: false }, official: false });
 
-    await assert.rejects(async () => service.routedStop({ deviceId: UAH_ID, doorId: "00000000-0000-0000-0000-00000000ffff" }), {
+    await assert.rejects(async () => service.routedUnlock({ actor: { id: "a1", name: "Automation" }, deviceId: UAH_ID, direct: direct(calls, "unlock"),
+      doorId: "00000000-0000-0000-0000-00000000ffff" }), {
 
-      message: /a stop for door "00000000-0000-0000-0000-00000000ffff"/,
+      message: /an unlock attributed to an actor for door "00000000-0000-0000-0000-00000000ffff"/,
       name: "AccessCapabilityError"
     });
 
@@ -751,7 +759,8 @@ describe("the per-device firmware floor", () => {
       refuse: (attempt) => (((attempt.method === "unlock") && (attempt.opts?.controlCmd === "stop")) ?
         new AccessApiError("not a gate", { code: "CODE_DEVICE_API_NOT_SUPPORTED" }) : undefined) });
 
-    await assert.rejects(async () => fromStop.service.routedStop({ deviceId: UAH_ID, doorId: DOOR_HUB }), AccessCapabilityError);
+    await assert.rejects(async () => fromStop.service.routedStop({ deviceId: UAH_ID, direct: direct(stopRefused, "stop"), doorId: DOOR_HUB }),
+      AccessCapabilityError);
 
     await fromStop.service.routedClose({ deviceId: UAH_ID, direct: direct(stopRefused, "close"), doorId: DOOR_HUB });
 
@@ -770,6 +779,21 @@ describe("the per-device firmware floor", () => {
 
     assert.deepEqual(closeRefused.unlocks, [{ call: {}, id: DOOR_HUB, opts: {} }], "the close's refusal left the unlock officially served");
     assert.deepEqual(closeRefused.direct, [], "and a token client has no direct path that could have served it instead");
+
+    // And a refused open, the entry direction a gate adds, is filed under the open alone: the close and the stop each still make their own official attempt.
+    const openRefused = newCalls();
+    const fromOpen = makeService({ calls: openRefused, capabilities: { mode: "token" },
+      refuse: (attempt) => (((attempt.method === "unlock") && (attempt.opts?.controlCmd === "open")) ?
+        new AccessApiError("not a gate", { code: "CODE_DEVICE_API_NOT_SUPPORTED" }) : undefined) });
+
+    await assert.rejects(async () => fromOpen.service.routedOpen({ deviceId: UAH_ID, direct: direct(openRefused, "open"), doorId: DOOR_HUB }),
+      AccessCapabilityError);
+
+    await fromOpen.service.routedClose({ deviceId: UAH_ID, direct: direct(openRefused, "close"), doorId: DOOR_HUB });
+    await fromOpen.service.routedStop({ deviceId: UAH_ID, direct: direct(openRefused, "stop"), doorId: DOOR_HUB });
+
+    assert.deepEqual(openRefused.unlocks, [ { call: {}, id: DOOR_HUB, opts: { controlCmd: "close" } }, { call: {}, id: DOOR_HUB, opts: { controlCmd: "stop" } } ],
+      "the open's refusal says nothing about the close or the stop");
   });
 
   test("consults the memo for a refused close rather than re-attempting it", async () => {
@@ -808,48 +832,134 @@ describe("the per-device firmware floor", () => {
   });
 });
 
-describe("the gate stop", () => {
+describe("the gate open and stop", () => {
 
-  test("issues the stop control command on the official path", async () => {
+  test("issues each control command on the official path first, leaving its direct half untaken", async () => {
 
     const calls = newCalls();
     const { service } = makeService({ calls });
 
-    await service.routedStop({ deviceId: UAH_ID, doorId: DOOR_HUB });
+    await service.routedOpen({ deviceId: UAH_ID, direct: direct(calls, "open"), doorId: DOOR_HUB });
+    await service.routedStop({ deviceId: UAH_ID, direct: direct(calls, "stop"), doorId: DOOR_HUB });
 
-    assert.deepEqual(calls.unlocks, [{ call: {}, id: DOOR_HUB, opts: { controlCmd: "stop" } }]);
-    assert.deepEqual(calls.direct, [], "a stop carries no direct expression to take");
+    assert.deepEqual(calls.unlocks, [ { call: {}, id: DOOR_HUB, opts: { controlCmd: "open" } }, { call: {}, id: DOOR_HUB, opts: { controlCmd: "stop" } } ]);
+    assert.deepEqual(calls.direct, [], "the command the reference documents is tried first, which is the routing default");
   });
 
-  test("refuses in routing's own vocabulary on a client with no official path", async () => {
+  test("takes each direct half on a client with no official path, and refuses each in routing's own vocabulary on a client holding neither", async () => {
 
     const calls = newCalls();
     const { service } = makeService({ calls, capabilities: { mode: "credential", official: false }, official: false });
 
-    await assert.rejects(async () => service.routedStop({ deviceId: UAH_ID, doorId: DOOR_HUB }), (error: unknown) => {
+    await service.routedOpen({ deviceId: UAH_ID, direct: direct(calls, "open"), doorId: DOOR_HUB });
+    await service.routedStop({ deviceId: UAH_ID, direct: direct(calls, "stop"), doorId: DOOR_HUB });
 
-      assert.ok(error instanceof AccessCapabilityError);
-      assert.match(error.message, /a stop for door "Test Name 11"/, "the message names the operation and the door");
-      assert.match(error.message, /requires the official API/, "and the capability that was missing");
+    assert.deepEqual(calls.direct, [ "open", "stop" ]);
 
-      return true;
+    const neitherCalls = newCalls();
+    const neither = makeService({ calls: neitherCalls, capabilities: { mode: "token" }, official: false });
+
+    await assert.rejects(async () => neither.service.routedOpen({ deviceId: UAH_ID, direct: direct(neitherCalls, "open"), doorId: DOOR_HUB }), {
+
+      message: /an open for door "Test Name 11", because it holds no credentials/,
+      name: "AccessCapabilityError"
     });
+
+    await assert.rejects(async () => neither.service.routedStop({ deviceId: UAH_ID, direct: direct(neitherCalls, "stop"), doorId: DOOR_HUB }), {
+
+      message: /a stop for door "Test Name 11", because it holds no credentials/,
+      name: "AccessCapabilityError"
+    });
+
+    assert.deepEqual(neitherCalls.direct, []);
   });
 
-  test("refuses once the revocation latch has tripped", async () => {
+  test("takes the direct half of the command a floor refused for the device, and only that command's", async () => {
+
+    // The memo files a refusal by the command that drew it, so an ordinary door hub declining the gate's open says nothing about its stop.
+    const calls = newCalls();
+    const { service } = makeService({ calls, refuse: (attempt) => (((attempt.method === "unlock") && (attempt.opts?.controlCmd === "open")) ?
+      new AccessApiError("not a gate", { code: "CODE_DEVICE_API_NOT_SUPPORTED" }) : undefined) });
+
+    await service.routedOpen({ deviceId: UAH_ID, direct: direct(calls, "open"), doorId: DOOR_HUB });
+    await service.routedStop({ deviceId: UAH_ID, direct: direct(calls, "stop"), doorId: DOOR_HUB });
+
+    assert.deepEqual(calls.direct, ["open"]);
+    assert.deepEqual(calls.unlocks, [{ call: {}, id: DOOR_HUB, opts: { controlCmd: "stop" } }]);
+  });
+
+  test("takes each direct half once the revocation latch has tripped", async () => {
 
     const calls = newCalls();
     const { service } = makeService({ calls, refuse: () => new AccessApiError("not supported", { code: "CODE_OTHERS_UID_ADOPTED_NOT_SUPPORTED" }) });
 
-    // The first routed unlock is what teaches the service the session is revoked; the stop that follows has nothing left to take.
+    // The first routed unlock is what teaches the service the session is revoked; the open and the stop that follow take the direct path the client holds.
     await service.routedUnlock({ deviceId: UAH_ID, direct: direct(calls, "unlock"), doorId: DOOR_HUB });
+    await service.routedOpen({ deviceId: UAH_ID, direct: direct(calls, "open"), doorId: DOOR_HUB });
+    await service.routedStop({ deviceId: UAH_ID, direct: direct(calls, "stop"), doorId: DOOR_HUB });
 
-    await assert.rejects(async () => service.routedStop({ deviceId: UAH_ID, doorId: DOOR_HUB }), {
-
-      message: /no longer available to this session/,
-      name: "AccessCapabilityError"
-    });
+    assert.deepEqual(calls.direct, [ "unlock", "open", "stop" ]);
   });
+
+  test("keeps an official failure that is no capability verdict as itself, rather than repeating an open or a stop on the direct path", async () => {
+
+    // Each performs an act on the gate, and one that timed out may already have moved it, so a timeout is no reason to send the command a second time.
+    for(const command of [ "open", "stop" ] as const) {
+
+      const calls = newCalls();
+      const { service } = makeService({ calls, refuse: () => new AccessTimeoutError("The request timed out.", { elapsedMs: 3500 }) });
+      const request = { deviceId: UAH_ID, direct: direct(calls, command), doorId: DOOR_HUB };
+
+      // eslint-disable-next-line no-await-in-loop
+      await assert.rejects(async () => ((command === "open") ? service.routedOpen(request) : service.routedStop(request)), AccessTimeoutError, command);
+      assert.deepEqual(calls.direct, [], command + " was not issued a second time on the direct path");
+    }
+  });
+});
+
+describe("the attributed gate commands", () => {
+
+  /* Each gate command carries an actor as an unlock does: on the official control command beside its verb, and never on the direct path, which cannot say who
+   * acted. The carrying rows run on a client holding the direct path as well as the official one, where an unattributed close takes the direct path, so the
+   * attribution alone is what can send that close to the official half.
+   */
+  const actor = { id: "a1", name: "Automation" };
+  const commands = [
+    { command: "close", refusal: /a close attributed to an actor for door "Test Name 11"/,
+      route: async (service: AccessRoutingService, request: AccessRoutedDoorControlRequest): Promise<void> => service.routedClose(request) },
+    { command: "open", refusal: /an open attributed to an actor for door "Test Name 11"/,
+      route: async (service: AccessRoutingService, request: AccessRoutedDoorControlRequest): Promise<void> => service.routedOpen(request) },
+    { command: "stop", refusal: /a stop attributed to an actor for door "Test Name 11"/,
+      route: async (service: AccessRoutingService, request: AccessRoutedDoorControlRequest): Promise<void> => service.routedStop(request) }
+  ] as const;
+
+  for(const { command, refusal, route } of commands) {
+
+    test("carries the actor onto the official " + command + " beside its control command, leaving the direct half untaken", async () => {
+
+      const calls = newCalls();
+      const { service } = makeService({ calls });
+
+      await route(service, { actor, deviceId: UAH_ID, direct: direct(calls, command), doorId: DOOR_HUB });
+
+      assert.deepEqual(calls.unlocks, [{ call: {}, id: DOOR_HUB, opts: { actor, controlCmd: command } }]);
+      assert.deepEqual(calls.direct, [], "the direct path cannot say who acted, so a client holding it still sends an attributed " + command + " on the official path");
+    });
+
+    test("refuses an attributed " + command + " on a client with no official path, naming the attribution, rather than taking the direct half", async () => {
+
+      const calls = newCalls();
+      const { service } = makeService({ calls, capabilities: { mode: "credential", official: false }, official: false });
+
+      await assert.rejects(async () => route(service, { actor, deviceId: UAH_ID, direct: direct(calls, command), doorId: DOOR_HUB }), {
+
+        message: refusal,
+        name: "AccessCapabilityError"
+      });
+
+      assert.deepEqual(calls.direct, [], "and nothing was issued on the path that cannot express it");
+    });
+  }
 });
 
 describe("the session revocation latch", () => {
@@ -1160,15 +1270,30 @@ describe("the session revocation latch", () => {
     assert.equal(warnings(log).length, 1);
   });
 
-  test("closes door commands when a stop is refused the door permission, refusing with the door-permission reason", async () => {
+  test("closes door commands when an open or a stop is refused the door permission, each taking its direct half, and the door commands after it too", async () => {
 
-    const calls = newCalls();
-    const log = capturingLog();
-    const { service } = makeService({ calls, log, refuse: (attempt) => ((attempt.method === "unlock") ?
-      new AccessAuthorizationError(TOKEN_FORBIDDEN, { identity: "token", statusCode: 403 }) : undefined) });
+    for(const command of [ "open", "stop" ] as const) {
 
-    await assert.rejects(async () => service.routedStop({ deviceId: UAH_ID, doorId: DOOR_HUB }), { message: /door commands need/, name: "AccessCapabilityError" });
-    assert.equal(warnings(log).length, 1);
+      let attempts = 0;
+      const calls = newCalls();
+      const log = capturingLog();
+      const { service } = makeService({ calls, log, refuse: (attempt) => {
+
+        attempts++;
+
+        return (attempt.method === "unlock") ? new AccessAuthorizationError(TOKEN_FORBIDDEN, { identity: "token", statusCode: 403 }) : undefined;
+      } });
+      const request = { deviceId: UAH_ID, direct: direct(calls, command), doorId: DOOR_HUB };
+
+      // eslint-disable-next-line no-await-in-loop
+      await ((command === "open") ? service.routedOpen(request) : service.routedStop(request));
+      // eslint-disable-next-line no-await-in-loop
+      await service.routedUnlock({ deviceId: UAH_ID, direct: direct(calls, "unlock"), doorId: DOOR_HUB });
+
+      assert.deepEqual(calls.direct, [ command, "unlock" ], command);
+      assert.equal(attempts, 1, command + ": the unlock after the closure never asked the official path");
+      assert.equal(warnings(log).length, 1, command + ": the closure was reported once");
+    }
   });
 });
 
@@ -1381,16 +1506,18 @@ describe("the caller's abort signal", () => {
     assert.equal(calls.unlocks[0]?.call.signal, controller.signal, "and the signal is the caller's own");
   });
 
-  test("a routed stop carries the signal with the control command", async () => {
+  test("a routed open and a routed stop each carry the signal with the control command", async () => {
 
     const calls = newCalls();
     const { service } = makeService({ calls });
     const controller = new AbortController();
 
-    await service.routedStop({ deviceId: UAH_ID, doorId: DOOR_HUB, signal: controller.signal });
+    await service.routedOpen({ deviceId: UAH_ID, direct: direct(calls, "open"), doorId: DOOR_HUB, signal: controller.signal });
+    await service.routedStop({ deviceId: UAH_ID, direct: direct(calls, "stop"), doorId: DOOR_HUB, signal: controller.signal });
 
-    assert.deepEqual(calls.unlocks, [{ call: { signal: controller.signal }, id: DOOR_HUB, opts: { controlCmd: "stop" } }]);
-    assert.equal(calls.unlocks[0]?.call.signal, controller.signal, "and the signal is the caller's own");
+    assert.deepEqual(calls.unlocks, [ { call: { signal: controller.signal }, id: DOOR_HUB, opts: { controlCmd: "open" } },
+      { call: { signal: controller.signal }, id: DOOR_HUB, opts: { controlCmd: "stop" } } ]);
+    assert.ok(calls.unlocks.every((unlock) => unlock.call?.signal === controller.signal), "and each signal is the caller's own");
   });
 
   test("a routed lock rule hands the signal to the official surface as its call options", async () => {

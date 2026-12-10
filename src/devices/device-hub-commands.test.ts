@@ -1,13 +1,16 @@
 /* Copyright(C) 2019-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * device-hub-commands.test.ts: Tests for the door commands a hub drives down the direct path - unlock, close, the lock rules and their read, and the envelope every
- * one of them reads before resolving. Every command test asserts the wire shape through an intercepted request rather than through the projection's own return
- * value, so what is being checked is what the controller would actually receive.
+ * device-hub-commands.test.ts: Tests for the door commands a hub drives down the direct path - unlock, close, a gate's open and stop, the lock rules and their
+ * read, and the envelope every one of them reads before resolving. Every command test asserts the wire shape through an intercepted request rather than through
+ * the projection's own return value, so what is being checked is what the controller would actually receive, and an attribution, which the direct wire cannot
+ * carry, is read off the request the routing decision receives.
  */
+import type { AccessRoutedDoorControlRequest, AccessRoutingView } from "../client/routing.ts";
 import { DOOR_HUB, DOOR_MINI, READER_ID, UAH_ID } from "../protocol/capture.helpers.ts";
 import { REFUSED, deviceFixture, intercept } from "./device.helpers.ts";
 import { describe, test } from "node:test";
 import { expectAt, present } from "homebridge-plugin-utils/testing";
+import { AccessDeviceRegistry } from "./registry.ts";
 import { AccessProtocolError } from "../errors.ts";
 import { accessBootstrap2026Fixture } from "../protocol/topology.fixtures.ts";
 import assert from "node:assert/strict";
@@ -46,6 +49,87 @@ describe("the hub commands", () => {
 
     // Body ABSENCE is the claim, and it is asserted directly rather than inferred from the presence of one elsewhere.
     assert.equal(fixture.captured[0].body, undefined, "the close command carries no body at all");
+  });
+
+  test("open and stop put to the same resource with their own control parameter and no body at all", async () => {
+
+    // The request the controller's own web interface sends for each, which no capture or gate hardware confirms: close's request with its own verb.
+    const fixture = deviceFixture(accessBootstrap2026Fixture);
+
+    intercept(fixture, { method: "PUT", path: "/proxy/access/api/v2/location/" + DOOR_HUB + "/unlock?control_cmd=open" });
+    intercept(fixture, { method: "PUT", path: "/proxy/access/api/v2/location/" + DOOR_HUB + "/unlock?control_cmd=stop" });
+
+    const hub = present(fixture.registry.hub(UAH_ID), "the hub");
+
+    await hub.open();
+    await hub.stop();
+
+    assert.deepEqual(fixture.captured.map((request) => [ request.method, request.path, request.body ]), [
+      [ "PUT", "/proxy/access/api/v2/location/" + DOOR_HUB + "/unlock?control_cmd=open", undefined ],
+      [ "PUT", "/proxy/access/api/v2/location/" + DOOR_HUB + "/unlock?control_cmd=stop", undefined ] ]);
+  });
+
+  test("an unlock for one approach of a driveway gate puts the entry parameter alone to the same resource, with no body at all", async () => {
+
+    // The web interface sends an entry direction or a control command and never both, and an entry direction travels without the plain unlock's empty body.
+    const fixture = deviceFixture(accessBootstrap2026Fixture);
+
+    intercept(fixture, { method: "PUT", path: "/proxy/access/api/v2/location/" + DOOR_HUB + "/unlock?entry_method=in" });
+    intercept(fixture, { method: "PUT", path: "/proxy/access/api/v2/location/" + DOOR_HUB + "/unlock?entry_method=out" });
+
+    const hub = present(fixture.registry.hub(UAH_ID), "the hub");
+
+    await hub.unlock({ entryMethod: "in" });
+    await hub.unlock({ entryMethod: "out" });
+
+    assert.deepEqual(fixture.captured.map((request) => [ request.method, request.path, request.body ]), [
+      [ "PUT", "/proxy/access/api/v2/location/" + DOOR_HUB + "/unlock?entry_method=in", undefined ],
+      [ "PUT", "/proxy/access/api/v2/location/" + DOOR_HUB + "/unlock?entry_method=out", undefined ] ]);
+  });
+
+  test("an attributed unlock has no direct expression, whatever entry direction travels beside it", async () => {
+
+    // The direct resource cannot say who acted, so an actor leaves a client holding no official path nothing to send, an entry direction beside it or not.
+    const fixture = deviceFixture(accessBootstrap2026Fixture);
+    const hub = present(fixture.registry.hub(UAH_ID), "the hub");
+
+    await assert.rejects(async () => hub.unlock({ actor: { id: "a1", name: "Nightly Automation" }, entryMethod: "in" }), {
+
+      message: /an unlock attributed to an actor/,
+      name: "AccessCapabilityError"
+    });
+
+    assert.equal(fixture.captured.length, 0, "and nothing reached the direct transport");
+  });
+
+  test("an open, a close and a stop each hand the routing decision the caller's actor, and none where the caller named none", async () => {
+
+    /* The direct path cannot say who acted, so an actor never reaches the wire the rows here read: what a gate command owes is to hand the routing decision the
+     * caller's actor beside the command, and which path then carries it is the routing suite's to assert. A routing view that records each gate command's request
+     * and carries nothing is what lets this row read exactly that.
+     */
+    const fixture = deviceFixture(accessBootstrap2026Fixture);
+    const requests: { command: string; request: AccessRoutedDoorControlRequest }[] = [];
+    const record = (command: string) => async (request: AccessRoutedDoorControlRequest): Promise<void> => void requests.push({ command, request });
+    const unrouted = async (): Promise<never> => {
+
+      throw new Error("A gate command routed something other than itself.");
+    };
+    const routing: AccessRoutingView = { routedAccessMethod: unrouted, routedClose: record("close"), routedDirect: unrouted, routedLockRule: unrouted,
+      routedOpen: record("open"), routedSetLockRule: unrouted, routedStop: record("stop"), routedUnlock: unrouted };
+    const hub = present(new AccessDeviceRegistry({ ...fixture.ctx, routing }).hub(UAH_ID), "the hub");
+    const actor = { id: "a1", name: "Nightly Automation" };
+
+    await hub.open({ actor });
+    await hub.close({ actor });
+    await hub.stop({ actor });
+    await hub.open();
+    await hub.close();
+    await hub.stop();
+
+    assert.deepEqual(requests.map(({ command, request }) => [ command, request.actor ]), [ [ "open", actor ], [ "close", actor ], [ "stop", actor ],
+      [ "open", undefined ], [ "close", undefined ], [ "stop", undefined ] ]);
+    assert.equal(fixture.captured.length, 0, "and the view carried nothing, so nothing reached the direct transport");
   });
 
   test("each lock rule sends its own payload to the rule resource, naming the door it governs", async () => {
@@ -182,17 +266,22 @@ describe("the hub commands", () => {
 
   test("every door command reads the envelope, so a refusal inside a 200 throws whichever one drew it", async () => {
 
-    /* The three door commands share one reading of the result envelope, and this is what that sharing is worth: a refusal is reported identically whichever
-     * command met it, rather than each command having its own idea of what the controller's answer meant.
+    /* The door commands share one reading of the result envelope, and this is what that sharing is worth: a refusal is reported identically whichever command
+     * met it, rather than each command having its own idea of what the controller's answer meant.
      */
     const fixture = deviceFixture(accessBootstrap2026Fixture);
 
-    intercept(fixture, { body: REFUSED, method: "PUT", path: "/proxy/access/api/v2/location/" + DOOR_HUB + "/unlock?control_cmd=close" });
+    for(const query of [ "control_cmd=close", "control_cmd=open", "control_cmd=stop", "entry_method=in" ]) {
+
+      intercept(fixture, { body: REFUSED, method: "PUT", path: "/proxy/access/api/v2/location/" + DOOR_HUB + "/unlock?" + query });
+    }
+
     intercept(fixture, { body: REFUSED, method: "PUT", path: "/proxy/access/api/v2/device/" + UAH_ID + "/lock_rule?get_result=true&location_id=" + DOOR_HUB });
 
     const hub = present(fixture.registry.hub(UAH_ID), "the hub");
 
-    for(const command of [ (): Promise<void> => hub.close(), (): Promise<void> => hub.setLockRule({ type: "reset" }) ]) {
+    for(const command of [ (): Promise<void> => hub.close(), (): Promise<void> => hub.open(), (): Promise<void> => hub.stop(),
+      (): Promise<void> => hub.unlock({ entryMethod: "in" }), (): Promise<void> => hub.setLockRule({ type: "reset" }) ]) {
 
       // eslint-disable-next-line no-await-in-loop
       await assert.rejects(command, { code: "CODE_SYSTEM_ERROR", detail: "CODE[-3];Mesg:;CauseBy:", message: "Server system error.", name: "AccessApiError" });
@@ -314,6 +403,27 @@ describe("the hub commands", () => {
 
     assert.equal(fixture.captured[0]?.path, "/proxy/access/api/v2/location/" + DOOR_MINI + "/unlock?control_cmd=close");
     assert.equal(fixture.captured[0].body, undefined, "and the body-absent shape of a close is untouched by naming a door");
+  });
+
+  test("opens, halts and unlocks for an approach the door the caller named rather than the hub's own", async () => {
+
+    // Each direct expression builds its own endpoint, so the named door has to reach every one of them rather than the routed request alone.
+    const fixture = deviceFixture(accessBootstrap2026Fixture);
+    const paths = [ "control_cmd=open", "control_cmd=stop", "entry_method=out" ].map((query) => "/proxy/access/api/v2/location/" + DOOR_MINI + "/unlock?" + query);
+
+    for(const path of paths) {
+
+      intercept(fixture, { method: "PUT", path });
+    }
+
+    const hub = present(fixture.registry.hub(UAH_ID), "the hub");
+
+    assert.notEqual(DOOR_MINI, hub.doorId, "the target names a different door from the one this handle resolves for itself");
+    await hub.open({ doorId: DOOR_MINI });
+    await hub.stop({ doorId: DOOR_MINI });
+    await hub.unlock({ doorId: DOOR_MINI, entryMethod: "out" });
+
+    assert.deepEqual(fixture.captured.map((request) => request.path), paths);
   });
 
   test("sends a lock rule naming this hub's own door to the direct resource, exactly as the untargeted call does", async () => {
@@ -442,6 +552,7 @@ describe("the hub commands", () => {
     const commands: { issue: () => Promise<unknown>; verb: string }[] = [
       { issue: async (): Promise<void> => hub.unlock({ doorId: DOOR_MINI }), verb: "unlock" },
       { issue: async (): Promise<void> => hub.close({ doorId: DOOR_MINI }), verb: "close" },
+      { issue: async (): Promise<void> => hub.open({ doorId: DOOR_MINI }), verb: "open" },
       { issue: async (): Promise<void> => hub.stop({ doorId: DOOR_MINI }), verb: "stop" },
       { issue: async (): Promise<void> => hub.setLockRule({ type: "reset" }, { doorId: DOOR_MINI }), verb: "setLockRule" },
       { issue: async (): Promise<unknown> => hub.lockRule({ doorId: DOOR_MINI }), verb: "lockRule" }

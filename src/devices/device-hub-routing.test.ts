@@ -277,15 +277,16 @@ describe("the hub commands under routing", () => {
     assert.equal(fixture.captured.length, 0, "nothing went out on the direct path");
   });
 
-  test("halts a gate with the stop control command, which has no direct expression at all", async () => {
+  test("opens and halts a gate with the official control commands first, the direct path untouched", async () => {
 
     const fixture = routedFixture();
     const hub = present(fixture.registry.hub(UAH_ID), "the hub");
 
+    await hub.open();
     await hub.stop();
 
-    assert.deepEqual(fixture.official.unlocks, [{ call: {}, id: DOOR_HUB, opts: { controlCmd: "stop" } }]);
-    assert.equal(fixture.captured.length, 0, "a stop reaches the official path or nothing at all");
+    assert.deepEqual(fixture.official.unlocks, [ { call: {}, id: DOOR_HUB, opts: { controlCmd: "open" } }, { call: {}, id: DOOR_HUB, opts: { controlCmd: "stop" } } ]);
+    assert.equal(fixture.captured.length, 0, "the official path carried each, so nothing went out on the direct path");
   });
 
   test("carries an entry direction onto the official call", async () => {
@@ -296,7 +297,28 @@ describe("the hub commands under routing", () => {
     await hub.unlock({ entryMethod: "out" });
 
     assert.deepEqual(fixture.official.unlocks, [{ call: {}, id: DOOR_HUB, opts: { entryMethod: "out" } }]);
-    assert.equal(fixture.captured.length, 0, "the direct endpoint cannot say which approach was taken, so it was never offered");
+    assert.equal(fixture.captured.length, 0, "the official path carried it, so nothing went out on the direct path");
+  });
+
+  test("falls back to the direct open, stop and entry-direction unlock, each with its own parameter and no body, when the official path refuses the device", async () => {
+
+    // The floor case for each new direct expression: the official attempt is refused for this device, and the door receives the web interface's own request.
+    const fixture = routedFixture({ refuse: () => new AccessApiError("not a gate", { code: "CODE_DEVICE_API_NOT_SUPPORTED" }) });
+    const paths = [ "control_cmd=open", "control_cmd=stop", "entry_method=in" ].map((query) => "/proxy/access/api/v2/location/" + DOOR_HUB + "/unlock?" + query);
+
+    for(const path of paths) {
+
+      intercept(fixture, { method: "PUT", path });
+    }
+
+    const hub = present(fixture.registry.hub(UAH_ID), "the hub");
+
+    await hub.open();
+    await hub.stop();
+    await hub.unlock({ entryMethod: "in" });
+
+    assert.deepEqual(fixture.official.unlocks, [], "each official attempt was refused rather than recorded");
+    assert.deepEqual(fixture.captured.map((request) => [ request.method, request.path, request.body ]), paths.map((path) => [ "PUT", path, undefined ]));
   });
 
   test("validates a custom interval before routing decides anything", async () => {
@@ -348,7 +370,7 @@ describe("the hub commands under routing", () => {
     await hub.stop({ doorId: DOOR_MINI });
 
     assert.deepEqual(fixture.official.unlocks, [{ call: {}, id: DOOR_MINI, opts: { controlCmd: "stop" } }]);
-    assert.equal(fixture.captured.length, 0, "a stop reaches the official path or nothing at all");
+    assert.equal(fixture.captured.length, 0, "the official path carried it, so nothing went out on the direct path");
   });
 
   test("puts a lock rule aimed at another door on the official path alone, whichever verb it is", async () => {

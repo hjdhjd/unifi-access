@@ -184,11 +184,12 @@ export interface AccessCapabilities {
 export interface AccessRoutingView {
 
   routedAccessMethod(request: AccessRoutedAccessMethodRequest): Promise<void>;
-  routedClose(request: AccessRoutedCloseRequest): Promise<void>;
+  routedClose(request: AccessRoutedDoorControlRequest): Promise<void>;
   routedDirect(request: AccessRoutedDirectRequest): Promise<void>;
   routedLockRule(request: AccessRoutedLockRuleReadRequest): Promise<AccessOfficialLockRule>;
+  routedOpen(request: AccessRoutedDoorControlRequest): Promise<void>;
   routedSetLockRule(request: AccessRoutedLockRuleRequest): Promise<void>;
-  routedStop(request: AccessRoutedStopRequest): Promise<void>;
+  routedStop(request: AccessRoutedDoorControlRequest): Promise<void>;
   routedUnlock(request: AccessRoutedUnlockRequest): Promise<void>;
 }
 
@@ -227,15 +228,20 @@ export interface AccessRoutedDirectRequest {
 }
 
 /**
- * One routed close: the door to close, the device that drives it, and how to close it directly.
+ * One routed gate control command - a close, an open or a stop: the door it addresses, the device that drives that door, how to issue it directly, and who to
+ * attribute it to when the caller names someone.
  *
- * Which paths a close can take is the service's own knowledge rather than the caller's, so the shape carries only what the devices tier owns: the door, the device
- * driving it, and the direct expression of the command.
+ * Which paths each command can take, and in which order, is the service's own knowledge rather than the caller's, so the shape carries only what the devices tier
+ * owns: the door, the device driving it, the direct expression of the command, and the attribution its caller asked for.
+ *
+ * `actor` is what makes a gate command legible in the controller's logs as the automation that acted rather than as the account it authenticated with, exactly as
+ * it is for an unlock, and only the official path can express it, so supplying one is what turns the command into one that requires that path.
  *
  * @category Client
  */
-export interface AccessRoutedCloseRequest {
+export interface AccessRoutedDoorControlRequest {
 
+  actor?: AccessOfficialDoorUnlockActor;
   deviceId: string;
   direct: () => Promise<void>;
   doorId: string;
@@ -243,25 +249,12 @@ export interface AccessRoutedCloseRequest {
 }
 
 /**
- * One routed stop: the mid-transition halt of a three-button gate, and the device driving the door it halts.
- *
- * There is no direct member because the direct resource has no proven stop spelling and this library never invents direct-API behavior.
- *
- * @category Client
- */
-export interface AccessRoutedStopRequest {
-
-  deviceId: string;
-  doorId: string;
-  signal?: AbortSignal;
-}
-
-/**
  * One routed unlock: the door to open, the device that drives it, and how to do it directly if that is the path chosen.
  *
- * `actor` is what makes an unlock legible in the controller's logs as the automation that acted rather than as the account it authenticated with. `entryMethod` is
- * the double-driveway gate's entry direction - which of two approaches this unlock is for. Only the official path can express either one, so supplying either is
- * what turns an ordinary unlock into one that requires that path.
+ * `actor` is what makes an unlock legible in the controller's logs as the automation that acted rather than as the account it authenticated with, and only the
+ * official path can express it, so supplying one is what turns an ordinary unlock into one that requires that path. `entryMethod` is the double-driveway gate's
+ * entry direction - which of two approaches this unlock is for - and both paths carry it: the official unlock's own option, and the direct expression the devices
+ * tier composes with it.
  *
  * @category Client
  */
@@ -350,7 +343,7 @@ export interface AccessRoutingServiceOptions {
 /* Which command a routing decision carries, as the floor memo files it. The memo remembers a refusal against the command as well as the device, so this is the
  * name a recorded refusal is filed under.
  */
-type RoutedCommandKind = "accessMethod" | "close" | "lockRule" | "lockRuleRead" | "stop" | "unlock";
+type RoutedCommandKind = "accessMethod" | "close" | "lockRule" | "lockRuleRead" | "open" | "stop" | "unlock";
 
 /* The commands an official failure other than a verdict still sends on to their direct half, because issuing one a second time leaves the device as issuing it
  * once would. Switching an access method sets a state rather than performing an act, so a write the official path may or may not have applied is safe to make
@@ -365,7 +358,7 @@ const REPEAT_SAFE_KINDS: ReadonlySet<RoutedCommandKind> = new Set<RoutedCommandK
  * path. The set is keyed by kind, as the floor memo and the repeat set are, because the door a command addresses is carried by the read as well and so cannot tell
  * the two apart.
  */
-const DOOR_PERMISSION_KINDS: ReadonlySet<RoutedCommandKind> = new Set<RoutedCommandKind>([ "close", "lockRule", "stop", "unlock" ]);
+const DOOR_PERMISSION_KINDS: ReadonlySet<RoutedCommandKind> = new Set<RoutedCommandKind>([ "close", "lockRule", "open", "stop", "unlock" ]);
 
 /* What an official half answers when its call settles without a throw: `carried` when the official path carried the command, or `omitted` when the device's
  * official surface establishes no reading of what the command addresses, which sends the command on to its direct half as a capability verdict does. The
@@ -383,6 +376,14 @@ async function carried(command: Promise<void>): Promise<RoutedOfficialAnswer> {
   await command;
 
   return "carried";
+}
+
+// The official half of a gate control command: the published API's unlock carrying the command, and the caller's actor beside it when one is named, addressed by
+// door, with the caller's signal as its call options.
+function controlHalf(request: AccessRoutedDoorControlRequest, controlCmd: NonNullable<AccessOfficialDoorUnlockOptions["controlCmd"]>): RoutedOfficialHalf {
+
+  return async (official: AccessOfficialRoutingSurface): Promise<RoutedOfficialAnswer> => carried(official.spaces.unlock(request.doorId,
+    { ...((request.actor !== undefined) && { actor: request.actor }), controlCmd }, { ...((request.signal !== undefined) && { signal: request.signal }) }));
 }
 
 /* A command with no official half: it carries its direct expression and neither an official one nor a kind to file a refusal under. The door is the one a door
@@ -477,7 +478,8 @@ export class AccessRoutingService implements AccessRoutingView {
   // refusal. Filing it against the command as well is what keeps one command's refusal from speaking for another's, and a device whose current firmware differs
   // from its recorded one is not refused, so an upgrade re-opens the official path with no invalidation step of its own. The key ends at the device because that is
   // as far as the refusals themselves reach: a code such as `CODE_DEVICE_API_NOT_SUPPORTED` speaks about the device and names no door, so filing one by door would
-  // claim a distinction the wire never drew.
+  // claim a distinction the wire never drew. Every door of a hub driving several routes as that hub, so one door's refusal also governs its sibling doors' same
+  // command. No capture of gate hardware proves such a hub refuses per device rather than per door, so this rests on the same field reports as its gate paths.
   readonly #floorRefusals = new Map<string, string>();
   readonly #log: AccessLogging;
   readonly #official: Nullable<AccessOfficialRoutingSurface>;
@@ -498,8 +500,9 @@ export class AccessRoutingService implements AccessRoutingView {
   /**
    * Unlock a door on whichever path can carry it.
    *
-   * An unlock carrying an actor or an entry direction is official-only, because the direct endpoint can say neither who acted nor which approach of a driveway gate
-   * was taken. A plain unlock takes the official path when one is available and falls back to the direct path when it is not.
+   * An unlock carrying an actor is official-only, because the direct endpoint cannot say who acted. Every other unlock, one carrying an entry direction among them,
+   * takes the official path when one is available and falls back to the direct path when it is not: the direct expression the devices tier supplies carries the
+   * direction itself.
    *
    * @param request - The door, the device driving it, the optional actor and entry direction, and the direct-path expression.
    *
@@ -507,25 +510,22 @@ export class AccessRoutingService implements AccessRoutingView {
    */
   async routedUnlock(request: AccessRoutedUnlockRequest): Promise<void> {
 
-    /* The options only the official path can express, enumerated exactly once. The same object decides whether a direct half is offered at all and is what the
-     * official call sends, so there is no way for the gate and the payload to disagree about which options make an unlock official-only. The abort signal
-     * never appears here at all: a cancellation is a per-call concern, carried by the separate call options every official method takes last, so it cannot
-     * cost an unlock its direct fallback.
+    /* The options the official call sends beside the door, enumerated exactly once. The abort signal never appears here at all: a cancellation is a per-call
+     * concern, carried by the separate call options every official method takes last, so it cannot cost an unlock its direct fallback.
      */
     const officialExtras: AccessOfficialDoorUnlockOptions = { ...((request.actor !== undefined) && { actor: request.actor }),
       ...((request.entryMethod !== undefined) && { entryMethod: request.entryMethod }) };
-    const officialOnly = Object.keys(officialExtras).length > 0;
 
     await this.#route({
 
       deviceId: request.deviceId,
-      direct: officialOnly ? undefined : request.direct,
+      direct: (request.actor !== undefined) ? undefined : request.direct,
       doorId: request.doorId,
       kind: "unlock",
       official: async (official: AccessOfficialRoutingSurface): Promise<RoutedOfficialAnswer> => carried(official.spaces.unlock(request.doorId, officialExtras,
         { ...((request.signal !== undefined) && { signal: request.signal }) })),
 
-      // Both official-only options can travel on one unlock, and the attribution is the more particular fact about the command, so its arm speaks first.
+      // Both options can travel on one unlock, and the attribution is the more particular fact about the command, so its arm speaks first.
       operation: (request.actor !== undefined) ? "an unlock attributed to an actor" :
         ((request.entryMethod !== undefined) ? "an unlock carrying an entry direction" : "an unlock")
     });
@@ -534,57 +534,65 @@ export class AccessRoutingService implements AccessRoutingView {
   /**
    * Close a door on whichever path can carry it.
    *
-   * The Access application's own close command is proven against the hardware, so it keeps serving every client that holds a direct path, byte for byte. The official
-   * half is the published API's gate control command - documented for UA Hub Gate hardware in three-button mode on UniFi Access 4.2.16 or later, with no capture
-   * confirming it on other door families - and it is what makes a close reachable at all on a client that holds no direct path. Composing that half only where the
-   * direct one cannot serve is the same conditional-half idiom an attributed unlock and a direct-inexpressible lock rule use.
+   * The Access application's own close command is proven against the hardware, so it keeps serving every unattributed close on a client that holds a direct path,
+   * byte for byte. The official half is the published API's gate control command - documented for UA Hub Gate hardware in three-button mode on UniFi Access 4.2.16
+   * or later, with no capture confirming it on other door families - and it is what makes a close reachable at all on a client that holds no direct path. Composing
+   * that half only where the direct one cannot carry the close is the same conditional-half idiom an attributed unlock and a direct-inexpressible lock rule use.
    *
-   * @param request - The door, the device driving it, and the direct-path expression.
+   * A close carrying an actor is official-only, because the direct endpoint cannot say who acted, so it takes the official half alone whichever paths the client holds.
+   *
+   * @param request - The door, the device driving it, the optional actor, and the direct-path expression.
    *
    * @throws {@link AccessCapabilityError} when no available path can carry the close.
    */
-  async routedClose(request: AccessRoutedCloseRequest): Promise<void> {
+  async routedClose(request: AccessRoutedDoorControlRequest): Promise<void> {
 
-    if(this.#directServes) {
+    if(this.#directServes && (request.actor === undefined)) {
 
       await this.#route({ deviceId: request.deviceId, direct: request.direct, doorId: request.doorId, operation: "a close" });
 
       return;
     }
 
-    await this.#route({
-
-      deviceId: request.deviceId,
-      direct: request.direct,
-      doorId: request.doorId,
-      kind: "close",
-      official: async (official: AccessOfficialRoutingSurface): Promise<RoutedOfficialAnswer> => carried(official.spaces.unlock(request.doorId, { controlCmd: "close" },
-        { ...((request.signal !== undefined) && { signal: request.signal }) })),
-      operation: "a close"
-    });
+    await this.#route({ deviceId: request.deviceId, doorId: request.doorId, kind: "close", official: controlHalf(request, "close"),
+      operation: (request.actor !== undefined) ? "a close attributed to an actor" : "a close" });
   }
 
   /**
-   * Halt a gate mid-transition, on the one path that carries it.
+   * Open a gate on whichever path can carry it: the official path where one is available, and the direct path otherwise.
    *
-   * A stop exists only where the official path serves. The direct resource has no proven stop spelling, so a client with no official path refuses in routing's own
-   * vocabulary rather than reaching for a direct expression this library will not invent.
+   * Neither expression is proven on gate hardware: the official half is the published API's gate control command, which the reference documents for UA Hub Gate
+   * hardware in three-button mode on UniFi Access 4.2.16 or later, and the direct half is the request the controller's own web interface sends. The documented half
+   * is tried first, which is the routing default, and an open performs an act, so it reaches its direct half on the capability verdicts alone.
    *
-   * @param request - The door to halt and the device driving it.
+   * An open carrying an actor is official-only, because the direct endpoint cannot say who acted.
+   *
+   * @param request - The door to open, the device driving it, the optional actor, and the direct-path expression.
+   *
+   * @throws {@link AccessCapabilityError} when no available path can carry the open.
+   */
+  async routedOpen(request: AccessRoutedDoorControlRequest): Promise<void> {
+
+    await this.#route({ deviceId: request.deviceId, direct: (request.actor !== undefined) ? undefined : request.direct, doorId: request.doorId, kind: "open",
+      official: controlHalf(request, "open"), operation: (request.actor !== undefined) ? "an open attributed to an actor" : "an open" });
+  }
+
+  /**
+   * Halt a gate mid-transition on whichever path can carry it: the official path where one is available, and the direct path otherwise.
+   *
+   * The order is an open's, for an open's reason: the reference documents the official control command for UA Hub Gate hardware in three-button mode on UniFi Access
+   * 4.2.16 or later, while the direct half is the request the controller's own web interface sends, and no capture confirms either on gate hardware.
+   *
+   * A stop carrying an actor is official-only, because the direct endpoint cannot say who acted.
+   *
+   * @param request - The door to halt, the device driving it, the optional actor, and the direct-path expression.
    *
    * @throws {@link AccessCapabilityError} when no available path can carry the stop.
    */
-  async routedStop(request: AccessRoutedStopRequest): Promise<void> {
+  async routedStop(request: AccessRoutedDoorControlRequest): Promise<void> {
 
-    await this.#route({
-
-      deviceId: request.deviceId,
-      doorId: request.doorId,
-      kind: "stop",
-      official: async (official: AccessOfficialRoutingSurface): Promise<RoutedOfficialAnswer> => carried(official.spaces.unlock(request.doorId, { controlCmd: "stop" },
-        { ...((request.signal !== undefined) && { signal: request.signal }) })),
-      operation: "a stop"
-    });
+    await this.#route({ deviceId: request.deviceId, direct: (request.actor !== undefined) ? undefined : request.direct, doorId: request.doorId, kind: "stop",
+      official: controlHalf(request, "stop"), operation: (request.actor !== undefined) ? "a stop attributed to an actor" : "a stop" });
   }
 
   /**
@@ -860,9 +868,9 @@ export class AccessRoutingService implements AccessRoutingView {
      * client that holds another path, this command takes that path, and so does every routed command after it that the refusal speaks for. The latch records how far a
      * closure reaches rather than which endpoint a refusal spoke about, because one field is the single record of the path being closed, where a per-endpoint memo would
      * be another mechanism recording the same verdict. What a dual client gives up on a closure is what the official API alone can express for the commands it reaches -
-     * an attributed unlock, an entry direction, a gate stop, and on a closure of every command the access-method write's read-back - because the direct path carries
-     * every routed command that has a direct expression. A client with nowhere else to go keeps the refusal as the error it arrived as, which points at the token as the
-     * thing to fix, rather than a capability error on every call after it.
+     * an attributed unlock or gate command, a lock rule only that API carries, and on a closure of every command the access-method write's read-back - because the
+     * direct path carries every routed command that has a direct expression. A client with nowhere else to go keeps the refusal as the error it arrived as, which
+     * points at the token as the thing to fix, rather than a capability error on every call after it.
      *
      * A refused permission speaks for the permission the refused call needs, which is what keeps that reading to the door commands. Every door command needs the same
      * one, the permission to act on a door, so a door command's refusal is a verdict on every door command after it, and it closes the path to door commands alone,
@@ -973,8 +981,8 @@ export class AccessRoutingService implements AccessRoutingView {
          *
          * The door arm speaks only for a command the closure reaches. A closure of door commands arises only where the direct path serves, and there every device
          * command and every command the direct path alone carries takes its direct half, so the door command that reaches this under it is one the direct path cannot
-         * express: an attributed or entry-direction unlock, a stop, or a lock rule write only the official API carries. The lock-rule read keeps its official path under
-         * that closure, so a read of a door it has no direct half for reaches this only on a refusal of its own, a firmware floor, which the arms after it describe.
+         * express: an attributed unlock or gate command, or a lock rule write only the official API carries. The lock-rule read keeps its official path under that
+         * closure, so a read of a door it has no direct half for reaches this only on a refusal of its own, a firmware floor, which the arms after it describe.
          */
         if(this.#reach === "every") {
 

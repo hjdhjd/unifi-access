@@ -111,11 +111,12 @@ describe("the multi-door hub matrix", () => {
         named.push(request.deviceId);
 
         return { "ended_time": 0, "type": "reset" };
-      }, routedSetLockRule: record, routedStop: record, routedUnlock: record };
+      }, routedOpen: record, routedSetLockRule: record, routedStop: record, routedUnlock: record };
     const port2 = present(new AccessDeviceRegistry({ ...fixture.ctx, routing }).accessPoint(EAH_PORT_2), "port 2");
 
     await port2.unlock();
     await port2.close();
+    await port2.open();
     await port2.stop();
     await port2.setLockRule({ type: "reset" });
     await port2.lockRule();
@@ -123,7 +124,7 @@ describe("the multi-door hub matrix", () => {
     await port2.restart();
     await port2.answerDoorbell(ringOf(EAH_ID));
 
-    assert.equal(named.length, 8);
+    assert.equal(named.length, 9);
     assert.ok(named.every((device) => device === EAH_ID), "every request names the hub: " + named.join(", "));
   });
 

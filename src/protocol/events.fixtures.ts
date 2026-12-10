@@ -15325,3 +15325,174 @@ export const accessEventPacketsLockRuleFixture: AccessEventPacket[] = [
     }
   }
 ];
+
+/* A port-binding window: a Door Mini's device update naming its port extension beside its door's state - the port, the door it is bound to, and the port's
+ * settings, the lock-rule state among them - under `port_extension`, which the classifier's device declarations exclude. It is its own group because it is the
+ * first capture of that member.
+ *
+ * Captured from a live controller, 2026.
+ */
+export const accessEventPacketsPortExtensionFixture: AccessEventPacket[] = [
+
+  {
+
+    "event": "access.data.v2.device.update",
+    "receiver_id": "",
+    "event_object_id": "00000000-0000-0000-0000-00000000006f",
+    "save_to_history": false,
+    "data": {
+
+      "name": "Test Name 24",
+      "alias": "Test alias 25",
+      "id": "aabbcc000004",
+      "ip": "192.0.2.17",
+      "mac": "aa:bb:cc:00:00:04",
+      "online": false,
+      "adopting": false,
+      "device_type": "UA-Hub-Door-Mini",
+      "connected_hub_id": "",
+      "location_id": "00000000-0000-0000-0000-00000000000e",
+      "firmware": "v1.5.20.0",
+      "version": "",
+      "guid": "00000000-0000-0000-0000-00000000000f",
+      "start_time": 1786742712,
+      "hw_type": "GA",
+      "revision": "1786743792142371938",
+      "cap": null,
+      "location_states": [
+        {
+
+          "location_id": "00000000-0000-0000-0000-00000000000e",
+          "lock": "locked",
+          "dps": "none",
+          "dps_connected": false,
+          "remain_unlock": {
+
+            "state": "locked",
+            "until": 3680199856,
+            "type": "keep_lock"
+          },
+          "unlock_suspend": {
+
+            "status": "end",
+            "unlock_type": ""
+          },
+          "emergency": {
+
+            "software": "none",
+            "hardware": "none"
+          },
+          "is_unavailable": false
+        }
+      ],
+      "port_extension": [
+        {
+
+          "name": "port1",
+          "location_id": "00000000-0000-0000-0000-00000000000e",
+          "location_type": "door",
+          "settings": [
+            {
+
+              "key": "lock_unlock_time",
+              "tag": "device_setting",
+              "value": 5
+            },
+            {
+
+              "key": "button_reverse",
+              "tag": "device_setting",
+              "value": false
+            },
+            {
+
+              "key": "is_relay_nc",
+              "tag": "device_setting",
+              "value": false
+            },
+            {
+
+              "key": "dps_reverse",
+              "tag": "device_setting",
+              "value": false
+            },
+            {
+
+              "key": "unlock_time_period",
+              "tag": "device_setting",
+              "value": ""
+            },
+            {
+
+              "key": "lock_time_period",
+              "tag": "device_setting",
+              "value": "1786743856/3680199856"
+            },
+            {
+
+              "key": "temp_lock_type",
+              "tag": "device_setting",
+              "value": "keep_lock"
+            },
+            {
+
+              "key": "lock_type",
+              "tag": "device_setting",
+              "value": "keep_lock"
+            },
+            {
+
+              "key": "lock_end_time",
+              "tag": "device_setting",
+              "value": "3680199856"
+            },
+            {
+
+              "key": "unlock_suspend_status",
+              "tag": "device_setting",
+              "value": "end"
+            },
+            {
+
+              "key": "unlock_suspend_type",
+              "tag": "device_setting",
+              "value": ""
+            },
+            {
+
+              "key": "unlock_suspend_types",
+              "tag": "device_setting",
+              "value": ""
+            },
+            {
+
+              "key": "unlock_schedule_suspend_end_time",
+              "tag": "device_setting",
+              "value": "0"
+            },
+            {
+
+              "key": "temporary_unlock_suspend_end_time",
+              "tag": "device_setting",
+              "value": "0"
+            }
+          ]
+        }
+      ],
+      "category": [
+        "hub"
+      ]
+    },
+    "meta": {
+
+      "object_type": "device",
+      "target_field": [
+        "port_extension",
+        "location_states"
+      ],
+      "all_field": false,
+      "id": "aabbcc000004",
+      "source": ""
+    }
+  }
+];

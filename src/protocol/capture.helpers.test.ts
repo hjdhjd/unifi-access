@@ -13,7 +13,7 @@ import { EAH_ID, MINI_ID, READER_ID, UAH_ID, ULTRA_ID, captured, capturedPackets
   withFlags } from "./capture.helpers.ts";
 import { accessBootstrap2026Fixture, accessBootstrapEahFixture } from "./topology.fixtures.ts";
 import { accessEventPackets2024Fixture, accessEventPacketsDoorStateFixture, accessEventPacketsFixture, accessEventPacketsHistoricalFixture,
-  accessEventPacketsInteractiveFixture, accessEventPacketsLockRuleFixture, accessEventPacketsOfficialSocketFixture,
+  accessEventPacketsInteractiveFixture, accessEventPacketsLockRuleFixture, accessEventPacketsOfficialSocketFixture, accessEventPacketsPortExtensionFixture,
   accessEventPacketsTamperFixture } from "./events.fixtures.ts";
 import { describe, test } from "node:test";
 import { expectAt, present } from "homebridge-plugin-utils/testing";
@@ -159,11 +159,12 @@ describe("the captured packet corpus", () => {
   test("capturedPackets concatenates the capture windows in accretion order", () => {
 
     const windows = [ accessEventPacketsFixture, accessEventPackets2024Fixture, accessEventPacketsHistoricalFixture, accessEventPacketsInteractiveFixture,
-      accessEventPacketsDoorStateFixture, accessEventPacketsOfficialSocketFixture, accessEventPacketsTamperFixture, accessEventPacketsLockRuleFixture ];
+      accessEventPacketsDoorStateFixture, accessEventPacketsOfficialSocketFixture, accessEventPacketsTamperFixture, accessEventPacketsLockRuleFixture,
+      accessEventPacketsPortExtensionFixture ];
 
     assert.equal(capturedPackets.length, windows.reduce((total, window) => total + window.length, 0));
     assert.ok(Object.is(capturedPackets[0], accessEventPacketsFixture[0]), "the earliest window opens the corpus");
-    assert.ok(Object.is(capturedPackets.at(-1), accessEventPacketsLockRuleFixture.at(-1)), "the newest window closes it");
+    assert.ok(Object.is(capturedPackets.at(-1), accessEventPacketsPortExtensionFixture.at(-1)), "the newest window closes it");
   });
 
   test("findPacket returns the first match in accretion order", () => {
