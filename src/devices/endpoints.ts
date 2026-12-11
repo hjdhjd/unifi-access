@@ -160,7 +160,7 @@ export type AccessDoorCommand = { controlCmd: NonNullable<AccessOfficialDoorUnlo
  */
 export function locationUnlockEndpoint(host: string, locationId: string, command?: AccessDoorCommand): string {
 
-  const url = apiBase(host) + "/location/" + locationId + "/unlock";
+  const url = apiBase(host) + "/location/" + encodeURIComponent(locationId) + "/unlock";
 
   if(command === undefined) {
 

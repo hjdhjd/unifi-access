@@ -10,11 +10,11 @@ import { DOOR_HUB, DOOR_MINI, READER_ID, UAH_ID } from "../protocol/capture.help
 import { REFUSED, deviceFixture, intercept } from "./device.helpers.ts";
 import { describe, test } from "node:test";
 import { expectAt, present } from "homebridge-plugin-utils/testing";
+import { locationUnlockEndpoint, lockRuleEndpoint } from "./endpoints.ts";
 import { AccessDeviceRegistry } from "./registry.ts";
 import { AccessProtocolError } from "../errors.ts";
 import { accessBootstrap2026Fixture } from "../protocol/topology.fixtures.ts";
 import assert from "node:assert/strict";
-import { lockRuleEndpoint } from "./endpoints.ts";
 
 describe("the hub commands", () => {
 
@@ -164,6 +164,14 @@ describe("the hub commands", () => {
     // A door id is the controller's to spell, so the builder encodes it rather than trusting it to be URL-safe.
     assert.equal(lockRuleEndpoint("controller.test", UAH_ID, "door/1 &2"),
       "https://controller.test/proxy/access/api/v2/device/" + UAH_ID + "/lock_rule?get_result=true&location_id=door%2F1%20%262");
+  });
+
+  test("the door command resource carries the door it names encoded, with or without a command", () => {
+
+    // The door id a caller names reaches the path, so the builder encodes it as the rule resource does rather than trusting it to be URL-safe.
+    assert.equal(locationUnlockEndpoint("controller.test", "door/1 &2"), "https://controller.test/proxy/access/api/v2/location/door%2F1%20%262/unlock");
+    assert.equal(locationUnlockEndpoint("controller.test", "door/1 &2", { controlCmd: "close" }),
+      "https://controller.test/proxy/access/api/v2/location/door%2F1%20%262/unlock?control_cmd=close");
   });
 
   test("a custom rule whose interval is not a positive whole number is refused before anything is sent", async () => {
