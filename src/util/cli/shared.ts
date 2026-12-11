@@ -297,6 +297,11 @@ export function parseList(value: string | undefined): string[] {
   return value.split(",").map((term) => term.trim()).filter((term) => term.length > 0);
 }
 
+// A flag value made of decimal digits alone. The integer parser holds a value to it before trusting what `Number` makes of it, because `Number` reads an empty value
+// as zero and accepts surrounding whitespace, a sign, and hex and exponent spellings, so `--count=` would mean no bound and `--count=0x10` would count sixteen. The
+// integer check behind it is not redundant: a long enough run of digits reads as `Infinity`.
+const DIGITS_PATTERN = /^\d+$/;
+
 /**
  * Parse a CLI option value as a non-negative integer (`--count`), where zero is a valid choice rather than an error: an event count of zero is the CLI's own spelling
  * of "no bound".
@@ -314,7 +319,7 @@ export function parseNonNegativeInt(value: string, flag: string): number {
 
   const parsed = Number(value);
 
-  if(!Number.isInteger(parsed) || (parsed < 0)) {
+  if(!DIGITS_PATTERN.test(value) || !Number.isInteger(parsed)) {
 
     throw new CliError("The " + flag + " value must be a non-negative integer, but received \"" + value + "\".", { exitCode: 2 });
   }

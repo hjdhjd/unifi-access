@@ -629,6 +629,24 @@ describe("the watch raw command", () => {
     assert.equal(calls.credentialLoads, 0, "the refusal never reaches for the identity file");
   });
 
+  test("a count spelled with anything but decimal digits is refused, an empty one among them", async () => {
+
+    for(const spelling of [ "", " 5", "+5", "1e3", "0x10" ]) {
+
+      const { calls, client } = makeFakeClient({ packets: [RING] });
+      const { ctx } = makeCommandContext({ args: ["--count=" + spelling], calls, client });
+
+      // Sequential by intent: each spelling is refused against its own context.
+      // eslint-disable-next-line no-await-in-loop
+      await assert.rejects(async () => watchRaw.run(ctx), {
+
+        exitCode: 2,
+        message: "The --count value must be a non-negative integer, but received \"" + spelling + "\".",
+        name: "CliError"
+      }, "the spelling \"" + spelling + "\" is refused");
+    }
+  });
+
   test("a duration bounds the capture", async () => {
 
     const { calls, client } = makeFakeClient({ holdUntilAborted: true, packets: [ RING, CANCEL ] });
