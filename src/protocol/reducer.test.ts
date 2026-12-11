@@ -1953,7 +1953,7 @@ describe("createInitialState", () => {
     assert.equal(state.root, null);
   });
 
-  test("returns fresh maps each call, so two clients are never aliased to each other", () => {
+  test("returns fresh device, door and floor maps each call", () => {
 
     const first = createInitialState();
     const second = createInitialState();

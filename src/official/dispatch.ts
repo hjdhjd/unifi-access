@@ -253,9 +253,9 @@ export class OfficialDispatch {
   /* Turn the official options into the transport's own, which is where outbound encoding, the retry default, and the per-call merge all live.
    *
    * The retry default is a policy this layer owns rather than the transport: retry-safety is a question about what repeating a request *does*, and only the layer
-   * that knows the API knows that. Every POST on this surface applies an effect rather than reading state, so a transparently re-sent one applies it twice; every
-   * other verb either reads or re-asserts a state it is already asserting. So POST defaults to no-retry and the rest inherit the pool's profile, with an explicit
-   * `retry` from the caller always winning - which is how an endpoint that breaks the verb correlation says so.
+   * that knows the API knows that. As a rule, a POST on this surface applies an effect rather than reading state, so a transparently re-sent one may apply it twice,
+   * while another verb reads or re-asserts a state it already asserts. So POST defaults to no-retry and the rest inherit the pool's profile, with an explicit `retry`
+   * from the caller always winning - which is how an endpoint that breaks the verb correlation says so, a POST-shaped read opting in or an actuating PUT opting out.
    *
    * The per-call options join the transport's options here and nowhere else. Every domain method forwards its own bag verbatim rather than composing a signal into
    * the request options itself, so the mechanism that carries a cancellation from a caller to the transport exists once for the whole surface rather than once per

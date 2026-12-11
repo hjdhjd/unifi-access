@@ -198,11 +198,9 @@ describe("a dual-mode client", () => {
     assert.equal(client.state.snapshot().devices.size, 5, "and the inventory is the topology's own");
   });
 
-  test("re-applies the topology pair alone on a credential-path recovery", async () => {
+  test("verifies the connection with no official request, keeping the official door state", async () => {
 
-    /* The recovery negative control. The official read is not re-run here: the topology pair is what the refresh failsafe and recovery share, and the door facts a
-     * token supplies are corrected by the notification stream that has just come back up.
-     */
+    // On a dual client the connection's verify sends the direct topology probe and no official request, so the door state the official read seeded at connect stands.
     const { agent, official, pool } = mockController();
 
     interceptCredentialPass(pool);
@@ -212,7 +210,7 @@ describe("a dual-mode client", () => {
 
     await using client = captured.client;
 
-    // A second document pass, with no official interceptor registered for it: an official read during recovery would fail loudly against the mock.
+    // The direct pool answers the probe, and nothing is left on the official origin to answer an official request, so one sent here would fail against the mock.
     pool.intercept({ method: "GET", path: CONTROLLER_PATH }).reply(200, controllerBody());
     pool.intercept({ method: "GET", path: TOPOLOGY_PATH }).reply(200, topologyBody());
 

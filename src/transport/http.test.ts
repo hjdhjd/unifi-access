@@ -1853,7 +1853,7 @@ describe("Transport", () => {
       await assert.doesNotReject(transport[Symbol.asyncDispose]());
     });
 
-    test("owns and rebuilds its pool when no dispatcher is injected", async () => {
+    test("builds, resets and disposes its own pool without throwing when no dispatcher is injected", async () => {
 
       // No dispatcher injected, so the transport builds (and owns) a real undici pool - exercising the pool and retry-interceptor construction. The pool is lazy,
       // so no connection opens without a request; reset() rebuilds it and asyncDispose tears it down.

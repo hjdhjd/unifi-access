@@ -418,7 +418,7 @@ describe("AccessClient.connect", () => {
       });
     });
 
-    test("a notification socket that never opens rejects and leaves nothing behind", async () => {
+    test("a notification socket that never opens rejects with AccessNetworkError", async () => {
 
       const { agent, pool } = mockController();
 

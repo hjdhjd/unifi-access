@@ -1002,7 +1002,7 @@ describe("OfficialDispatch: the per-call options merge", () => {
 
 describe("OfficialDispatch: the retry policy", () => {
 
-  test("defaults a POST to no-retry, because every POST on this surface mints or triggers", async () => {
+  test("defaults a POST to no-retry", async () => {
 
     const { dispatch, pool, transport } = recordingRig();
 
@@ -1037,7 +1037,7 @@ describe("OfficialDispatch: the retry policy", () => {
     pool.intercept({ method: "POST", path: officialPath("/system/logs") }).reply(200, { "code": "SUCCESS", "data": { "hits": [] }, "msg": "succ" });
     pool.intercept({ method: "PUT", path: officialPath("/doors/abc/unlock") }).reply(200, { "code": "SUCCESS", "msg": "success" });
 
-    // The two endpoints that break the verb correlation: a POST-shaped read that is safe to repeat, and a relay actuation that is not.
+    // Endpoints that break the verb correlation say so: a POST-shaped read that is safe to repeat opts in, and a relay actuation that is not opts out.
     await dispatch.request<unknown>(officialEndpoint(HOST, "/system/logs"), { method: "POST", retry: true });
     await dispatch.command(officialEndpoint(HOST, "/doors/abc/unlock"), { method: "PUT", retry: false });
 

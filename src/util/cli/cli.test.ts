@@ -46,7 +46,7 @@ const COMMAND_TABLE: [ string, CommandSpec ][] = [ [ "api", api ], [ "bootstrap"
 
 // Every group's subcommands, for the help-paths table: each renders its usage offline, with both injected hooks throwing if touched.
 const GROUP_LEAVES: [ string, CommandSpec, string[] ][] = [
-  [ "device", device, [ "restart", "settings", "update" ] ],
+  [ "device", device, [ "restart", "settings", "state", "update" ] ],
   [ "door", door, [ "close", "emergency", "lock-rule", "unlock" ] ],
   [ "logs", logs, [ "export", "search" ] ],
   [ "user", user, [ "avatar", "list", "show" ] ],
@@ -1235,7 +1235,7 @@ describe("the entry point", () => {
 
       onStdout?.(errnoError("write ENOSPC", "ENOSPC"));
 
-      assert.equal(exit.mock.callCount(), 1, "any other stream error is left for the stream to report");
+      assert.equal(exit.mock.callCount(), 1, "any other stream error is ignored rather than ending the process");
     } finally {
 
       exit.mock.restore();
