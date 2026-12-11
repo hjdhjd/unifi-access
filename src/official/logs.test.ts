@@ -41,8 +41,9 @@ const rows: readonly DomainRow<OfficialSystemLogs>[] = [
     reply: { "code": "SUCCESS", "data": { "hits": [HIT] }, "msg": "succ", "pagination": { "page_num": 1, "page_size": 10, "total": 1 } }, retry: true,
     run: async (domain, call) => Array.fromAsync(domain.iterate({ pageSize: 10, topic: "door_openings" }, call)), verb: "POST" },
 
+  // The export is a POST-shaped read as well, so it opts in to the transparent retry as the page method does.
   { body: "{\"since\":1786815000,\"timezone\":\"America/New_York\",\"topic\":\"critical\",\"until\":1786816000}", expected: Buffer.from("a,b\n1,2\n"),
-    method: "export", path: officialPath("/system/logs/export"), reply: Buffer.from("a,b\n1,2\n"), replyHeaders: { "content-type": "text/csv" },
+    method: "export", path: officialPath("/system/logs/export"), reply: Buffer.from("a,b\n1,2\n"), replyHeaders: { "content-type": "text/csv" }, retry: true,
     run: async (domain, call) => domain.export({ since: 1786815000, timezone: "America/New_York", topic: "critical", until: 1786816000 }, call), verb: "POST" },
 
   { expected: RESOURCE, method: "fetchResource", path: officialPath("/system/logs/resource/" + PATH_ID_ENCODED), reply: { "code": "SUCCESS", "data": RESOURCE,

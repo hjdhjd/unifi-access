@@ -264,7 +264,8 @@ export class OfficialSystemLogs {
    */
   async export(opts: AccessOfficialSystemLogExportOptions, call: AccessOfficialCallOptions = {}): Promise<Buffer> {
 
-    return this.#dispatch.download(officialEndpoint(this.#host, "/system/logs/export"), { json: opts, method: "POST" }, call);
+    // A POST-shaped read, so it opts in to the transparent retry as the page method does.
+    return this.#dispatch.download(officialEndpoint(this.#host, "/system/logs/export"), { json: opts, method: "POST", retry: true }, call);
   }
 
   /**
