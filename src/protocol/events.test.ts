@@ -8,7 +8,7 @@
 import type { AccessBootstrapConfig, AccessEventPacket, DeepWirePartial } from "../types/index.ts";
 import { DEVICE_FIELD_EXCLUSIONS, DEVICE_FIELD_MAP, DEVICE_FIELD_PROJECTIONS, DEVICE_NOTIFICATION_MEMBERS, DOOR_STATE_FACT_GUARDS, LOCATION_FIELD_EXCLUSIONS,
   LOCATION_FIELD_MAP, LOCATION_NOTIFICATION_MEMBERS, ORIGINAL_DEVICE_FIELD_EXCLUSIONS, ORIGINAL_LOCATION_FIELD_EXCLUSIONS, UNCAPTURED_DOOR_STATE_FACTS,
-  classifyPacket, isAccessEventPacket, isWiredDoorbellRing } from "./events.ts";
+  classifyPacket, dashboardDoorStates, isAccessEventPacket, isWiredDoorbellRing } from "./events.ts";
 import { DOORBELL_ID, DOOR_HUB, DOOR_MINI, DOOR_ULTRA, FLOOR_2026, MINI_ID, READER_ID, UAH_ID, ULTRA_ID, capturedPackets, classifyAs,
   findPacket } from "./capture.helpers.ts";
 import { describe, test } from "node:test";
@@ -949,10 +949,11 @@ describe("door-state classification", () => {
     assert.equal(event.states.length, 1);
 
     const entry = event.states[0];
+    const delivered = (packet.data?.["location_states"] as Record<string, unknown>[])[0];
 
-    // A report carrying no null member is admitted as the very object the packet delivered: the copy that leaves null members out is made only when there is
-    // one to leave out, and everything else is stored as delivered, the way every other wire record is.
-    assert.equal(Object.is(entry, (packet.data?.["location_states"] as unknown[])[0]), true, "a null-free entry passes through as itself");
+    // The report names no lock rule, so it is admitted as one copy of what the packet delivered, carrying the no-rule value beside every member exactly as it arrived.
+    assert.equal(Object.is(entry, delivered), false, "an entry naming no rule is copied to take the no-rule value");
+    assert.deepEqual(entry, { ...delivered, "remain_unlock": { "type": "" } });
     assert.equal(entry.location_id, DOOR_MINI);
     assert.equal(entry.lock, "locked");
     assert.equal(entry.dps, "close");
@@ -1089,9 +1090,10 @@ describe("door-state classification", () => {
 
     const event = classifyPacket(withStates([sparse]));
 
+    // The lock rule is the one member a report's omission states, so the entry reads no rule beside what it carried.
     assert.equal(event?.kind, "doorStateChanged");
     assert.equal(event.states.length, 1);
-    assert.deepEqual(event.states[0], { "dps": sparse["dps"], "location_id": sparse["location_id"], "lock": sparse["lock"] });
+    assert.deepEqual(event.states[0], { "dps": sparse["dps"], "location_id": sparse["location_id"], "lock": sparse["lock"], "remain_unlock": { "type": "" } });
   });
 
   test("an entry that names its door and states nothing is not a report", () => {
@@ -1124,9 +1126,9 @@ describe("door-state classification", () => {
       "a v2 location update carrying door state");
     const event = classifyPacket({ ...packet, data: { ...packet.data, "state": { "lock": "locked" } } });
 
-    // One well-formed fact is a report, and the envelope supplies the door the member itself never names.
+    // One well-formed fact is a report, the envelope supplies the door the member itself never names, and the rule the report leaves out reads no rule.
     assert.equal(event?.kind, "doorStateChanged");
-    assert.deepEqual(event.states[0], { "location_id": packet.meta?.id, "lock": "locked" });
+    assert.deepEqual(event.states[0], { "location_id": packet.meta?.id, "lock": "locked", "remain_unlock": { "type": "" } });
   });
 
   test("a member the hardware sends as null is not stated, and an entry whose every fact is null is not a report", () => {
@@ -1143,7 +1145,7 @@ describe("door-state classification", () => {
 
     assert.equal(event?.kind, "doorStateChanged");
     assert.equal(Object.hasOwn(event.states[0], "emergency"), false, "a member sent as null never reaches the admitted entry");
-    assert.deepEqual(event.states[0], carried);
+    assert.deepEqual(event.states[0], { ...carried, "remain_unlock": { "type": "" } });
 
     // An entry whose every fact is null therefore names its door and states nothing, which is the identity-only refusal by another route.
     const allNull = Object.fromEntries(Object.entries(entryOf(deviceCarrier)).map(([ member, fact ]) => [ member, (member === "location_id") ? fact : null ]));
@@ -1151,18 +1153,56 @@ describe("door-state classification", () => {
     assert.equal(classifyPacket(withStates([allNull]))?.kind, "deviceChanged");
   });
 
-  test("an empty emergency or lock rule is not stated, so a report beside it is admitted on its other facts and one with nothing else is not a report", () => {
+  test("an empty emergency or lock rule is not stated, so a report beside it is admitted on its other facts, reading no rule, and one with nothing else is not a report",
+    () => {
 
-    for(const member of [ "emergency", "remain_unlock" ]) {
+      for(const [ member, admitted ] of [ [ "emergency", undefined ], [ "remain_unlock", { "type": "" } ] ] as const) {
 
-      const empty = { ...entryOf(deviceCarrier), [member]: {} };
-      const event = classifyPacket(withStates([empty]));
+        const empty = { ...entryOf(deviceCarrier), [member]: {} };
+        const event = classifyPacket(withStates([empty]));
 
-      assert.equal(event?.kind, "doorStateChanged", member);
-      assert.equal(Object.hasOwn(event.states[0], member), false, "an empty " + member + " never reaches the admitted entry");
-      assert.equal(event.states[0].lock, empty["lock"], "and the real lock beside it is admitted");
-      assert.equal(classifyPacket(withStates([{ "location_id": DOOR_MINI, [member]: {} }]))?.kind, "deviceChanged", "an empty " + member + " alone states nothing");
+        assert.equal(event?.kind, "doorStateChanged", member);
+        assert.deepEqual(event.states[0][member], admitted, "an empty " + member + " is read as the report leaving it out");
+        assert.equal(event.states[0].lock, empty["lock"], "and the real lock beside it is admitted");
+        assert.equal(classifyPacket(withStates([{ "location_id": DOOR_MINI, [member]: {} }]))?.kind, "deviceChanged", "an empty " + member + " alone states nothing");
+      }
+    });
+
+  test("both carriers admit a report naming no lock rule, or a null or empty one, as no rule, keep a stated rule, and refuse an entry naming only its door", () => {
+
+    /* A carrier states its door's whole condition, and the controller's builder includes the rule exactly while one stands, so a report leaving it out reads the
+     * empty type, the official read's own spelling of an idle door. The value is supplied only once the entry has passed admission: an entry naming its door and
+     * nothing else stays refused, on each carrier and whichever way it leaves the rule out, because supplying the value first would admit it and erase what the
+     * door last said.
+     */
+    const locationCarrier = findPacket((entry) => (entry.event === "access.data.v2.location.update") && isPlainObject(entry.data?.["state"]),
+      "a v2 location update carrying door state");
+    const onLocation = (state: unknown): ReturnType<typeof classifyPacket> => classifyPacket({ ...locationCarrier, data: { ...locationCarrier.data, state } } as
+      AccessEventPacket);
+    const stated = { "state": "unlocked", "type": "keep_unlock", "until": 1786743856 };
+    const leftOut: Record<string, unknown>[] = [ {}, { "remain_unlock": null }, { "remain_unlock": {} } ];
+
+    for(const rule of leftOut) {
+
+      const device = classifyPacket(withStates([{ "location_id": DOOR_MINI, "lock": "locked", ...rule }]));
+      const location = onLocation({ "lock": "locked", ...rule });
+
+      assert.equal(device?.kind, "doorStateChanged", JSON.stringify(rule));
+      assert.deepEqual(device.states[0], { "location_id": DOOR_MINI, "lock": "locked", "remain_unlock": { "type": "" } }, "the device carrier, " + JSON.stringify(rule));
+      assert.equal(location?.kind, "doorStateChanged", JSON.stringify(rule));
+      assert.deepEqual(location.states[0], { "location_id": locationCarrier.meta?.id, "lock": "locked", "remain_unlock": { "type": "" } },
+        "the location carrier, " + JSON.stringify(rule));
+      assert.equal(classifyPacket(withStates([{ "location_id": DOOR_MINI, ...rule }]))?.kind, "deviceChanged", "the device carrier, door only, " + JSON.stringify(rule));
+      assert.equal(onLocation(rule)?.kind, "locationChanged", "the location carrier, door only, " + JSON.stringify(rule));
     }
+
+    const device = classifyPacket(withStates([{ "location_id": DOOR_MINI, "lock": "locked", "remain_unlock": stated }]));
+    const location = onLocation({ "lock": "locked", "remain_unlock": stated });
+
+    assert.equal(device?.kind, "doorStateChanged");
+    assert.deepEqual(device.states[0].remain_unlock, stated, "the device carrier keeps the rule it stated");
+    assert.equal(location?.kind, "doorStateChanged");
+    assert.deepEqual(location.states[0].remain_unlock, stated, "the location carrier keeps the rule it stated");
   });
 
   test("an emergency naming either source as a string is admitted, and one naming a source of another type rejects the entry", () => {
@@ -1209,7 +1249,7 @@ describe("door-state classification", () => {
     const event = classifyPacket(withStates([entry]));
 
     assert.equal(event?.kind, "doorStateChanged");
-    assert.deepEqual(event.states[0], entry, "every fact reaches the admitted entry as it arrived");
+    assert.deepEqual(event.states[0], { ...entry, "remain_unlock": { "type": "" } }, "every fact reaches the admitted entry as it arrived, beside the rule it left out");
 
     for(const [ member, fact ] of Object.entries(gate)) {
 
@@ -1239,6 +1279,11 @@ describe("door-state classification", () => {
     assert.equal(event?.kind, "doorStateChanged");
     assert.equal(event.states[0].location_id, DOOR_MINI);
     assert.deepEqual(event.states[0].remain_unlock, { "state": "locked", "type": "keep_lock", "until": 3680199856 });
+
+    // A report stating its rule and carrying no null member is admitted as the very object the packet delivered: a copy is made only to leave a member out or to
+    // supply the no-rule value, and everything else is stored as delivered, the way every other wire record is.
+    assert.equal(Object.is(event.states[0], (packet.data?.["location_states"] as unknown[])[0]), true,
+      "an entry with nothing to leave out or supply passes through as itself");
     assert.equal(event.device?.id, MINI_ID);
     assert.equal(Object.hasOwn(event.device.payload, "port_extension"), false, "the binding restatement reaches stored state at the next refresh instead");
   });
@@ -1252,6 +1297,54 @@ describe("door-state classification", () => {
     assert.equal(event?.kind, "doorStateChanged");
     assert.equal(event.states[0].location_id, DOOR_MINI);
     assert.deepEqual(event.states[0].remain_unlock, { "state": "locked", "type": "keep_lock", "until": 3680199856 });
+  });
+});
+
+describe("the dashboard read's door states", () => {
+
+  /* Synthetic entries on the key set the dashboard read answers each door with, which is the set a notification carrier's entry carries, the lock rule present
+   * only while one stands. One door is held under a rule and the other stands under none, so a row shows each reading the admission gives.
+   */
+  const held = { "dps": "close", "dps_connected": true, "emergency": { "hardware": "none", "software": "none" }, "is_unavailable": false, "location_id": DOOR_HUB,
+    "lock": "locked", "remain_unlock": { "state": "locked", "type": "keep_lock", "until": 3680199856 }, "unlock_suspend": { "status": "end", "unlock_type": "" } };
+  const idle = { "dps": "open", "dps_connected": true, "emergency": { "hardware": "none", "software": "none" }, "is_unavailable": false, "location_id": DOOR_MINI,
+    "lock": "unlocked", "unlock_suspend": { "status": "end", "unlock_type": "" } };
+  const location = (id: string, devices: unknown[]): Record<string, unknown> => ({ devices, "unique_id": id });
+  const device = (id: string, states: unknown): Record<string, unknown> => ({ "location_states": states, "unique_id": id });
+
+  test("reads every door each device of each location states, through the admission a report passes", () => {
+
+    const document = { "locations": [ location(DOOR_HUB, [device(UAH_ID, [held])]), location(DOOR_MINI, [device(MINI_ID, [idle])]) ] };
+
+    // The held door keeps the rule it stated, and the idle one reads the no-rule value its report would, because one admission serves every surface.
+    assert.deepEqual(dashboardDoorStates(document), [ held, { ...idle, "remain_unlock": { "type": "" } } ]);
+  });
+
+  test("a payload naming no locations reads as no door states", () => {
+
+    for(const [ index, payload ] of [ {}, { "locations": "none" }, { "locations": [] }, null, undefined, "not-a-record" ].entries()) {
+
+      assert.deepEqual(dashboardDoorStates(payload), [], "payload " + index.toString());
+    }
+  });
+
+  test("a malformed location or device is skipped and the rest are read", () => {
+
+    // A location that is no record, one whose devices are no list, a device that is no record, one whose states are no list, and an entry naming only its door,
+    // each beside the one well-formed device whose entry is the only statement in the document.
+    const document = { "locations": [ "not-a-location", { "devices": "none" }, location(DOOR_MINI, [ 42, device(ULTRA_ID, "none"),
+      device(MINI_ID, [ { "location_id": DOOR_ULTRA }, idle ]) ]) ] };
+
+    assert.deepEqual(dashboardDoorStates(document), [{ ...idle, "remain_unlock": { "type": "" } }]);
+  });
+
+  test("a door named more than once is stated once, by the last device to name it", () => {
+
+    // The later statement wins as a later report would, and the door appears once, so a read that restated it unchanged gives the reducer one entry to compare.
+    const later = { ...held, "lock": "unlocked" };
+    const document = { "locations": [ location(DOOR_HUB, [device(UAH_ID, [held])]), location(DOOR_MINI, [ device(MINI_ID, [idle]), device(UAH_ID, [later]) ]) ] };
+
+    assert.deepEqual(dashboardDoorStates(document), [ later, { ...idle, "remain_unlock": { "type": "" } } ]);
   });
 });
 

@@ -687,6 +687,24 @@ describe("StateStore", () => {
       assert.equal(store.snapshot().devices.size, DEVICE_COUNT_2026);
     });
 
+    test("the dashboard's door states travel with the topology in one dispatch, and documents carrying none dispatch the topology alone", async () => {
+
+      const withStates: AccessTypedEvent[] = [];
+      const without: AccessTypedEvent[] = [];
+
+      await using stated = plainStore({ onDispatch: (event) => void withStates.push(event) });
+      await using bare = plainStore({ onDispatch: (event) => void without.push(event) });
+      const doorStates = [{ "dps": "close", "location_id": DOOR_HUB, "lock": "locked", "remain_unlock": { "type": "keep_lock" } }];
+
+      stated.applyRefreshDocuments({ controller: null, doorStates, topology: topologyDocument() });
+      bare.applyRefreshDocuments({ controller: null, topology: topologyDocument() });
+
+      assert.deepEqual(withStates.map((event) => event.kind), ["bootstrapLoaded"], "the door states add no dispatch of their own");
+      assert.equal((withStates[0] as { doorStates?: unknown }).doorStates, doorStates);
+      assert.deepEqual(stated.snapshot().doorStates.get(DOOR_HUB), doorStates[0]);
+      assert.equal(Object.hasOwn(present(without[0], "the bare bootstrap"), "doorStates"), false, "documents carrying no door states put none on the event");
+    });
+
     test("a topology carrying a record with no capabilities lands, and the hub view answers over it", () => {
 
       const store = plainStore();

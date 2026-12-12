@@ -3,16 +3,19 @@
  * client-modes-token.test.ts: Tests for what a client that connects with a token alone can reach - which endpoints it touches, what it seeds door state from,
  * which of its accessors answer, and what it tears down.
  */
+import { AccessAbortedError, AccessCapabilityError } from "../errors.ts";
 import { DEVICES_PATH, DOORS_PATH, HOST, connectCapturing, connectCapturingWithDispatch, countDoorReads, devicesBody, doorsBody, identityEnterpriseBody,
-  interceptOfficialPass, mockController, officialDoor } from "./client-modes.helpers.ts";
+  interceptOfficialListings, interceptOfficialPass, lockRuleBody, lockRulePath, mockController, officialDoor } from "./client-modes.helpers.ts";
 import { DOOR_HUB, DOOR_MINI, DOOR_ULTRA, EAH_ID, EAH_ROOT, MINI_ID, READER_ID, UAH_ID, ULTRA_ID } from "../protocol/capture.helpers.ts";
 import { TestClock, capturingLog, logCount, present, settle, settleUntil } from "homebridge-plugin-utils/testing";
 import { accessOfficialDevicesFixture, accessOfficialDoorsFixture } from "../official/devices.fixtures.ts";
 import { describe, test } from "node:test";
 import { doorStateEntry, officialDeviceRecord, officialDoorRecord } from "./census.ts";
-import { AccessCapabilityError } from "../errors.ts";
+import { ACCESS_API_ERROR_LIMIT } from "../settings.ts";
+import { AccessClient } from "./client.ts";
 import type { AccessHttpRequestStartPayload } from "../diagnostics.ts";
 import type { AccessOfficialDevice } from "../official/devices.ts";
+import { FakeWebSocket } from "../transport/events-stream.helpers.ts";
 import type { Interceptable } from "undici";
 import { accessOfficialTokenRefusalFixture } from "../official/refusals.fixtures.ts";
 import assert from "node:assert/strict";
@@ -65,8 +68,9 @@ describe("a token-only client", () => {
 
     await using client = (await connectCapturing(agent, { token: "t0ken" })).client;
 
-    assert.deepEqual(client.doorStates.get(DOOR_MINI), { "dps": "close", "location_id": DOOR_MINI, "lock": "unlocked" });
-    assert.deepEqual(client.doorStates.get(DOOR_HUB), { "dps": "none", "location_id": DOOR_HUB, "lock": "locked" });
+    // Each door's rule read answered the idle rule, so beside the translated lock and position each reads no rule.
+    assert.deepEqual(client.doorStates.get(DOOR_MINI), { "dps": "close", "location_id": DOOR_MINI, "lock": "unlocked", "remain_unlock": { "type": "" } });
+    assert.deepEqual(client.doorStates.get(DOOR_HUB), { "dps": "none", "location_id": DOOR_HUB, "lock": "locked", "remain_unlock": { "type": "" } });
 
     // A door the read has no position for carries no position member at all, rather than a null or an invented one.
     const ultra = present(client.doorStates.get(DOOR_ULTRA), "the Ultra's door state");
@@ -118,17 +122,19 @@ describe("a token-only client", () => {
 
     assert.ok(hub, "a hub-capable projected record is reachable as a hub");
     assert.equal(hub.doorId, DOOR_HUB, "with no port extensions, the door is the record's own location");
-    assert.deepEqual(hub.doorState, { "dps": "none", "location_id": DOOR_HUB, "lock": "locked" }, "and its state came from the same pass that seeded it");
+    assert.deepEqual(hub.doorState, { "dps": "none", "location_id": DOOR_HUB, "lock": "locked", "remain_unlock": { "type": "" } },
+      "and its state came from the pass that seeded it and the rule read after it");
 
     assert.equal(client.device(READER_ID)?.name, "Test Name 68", "a reader that is not hub-capable is still a device");
     assert.equal(client.devices.length, 5);
     assert.equal(client.state.snapshot().doors.get(DOOR_HUB)?.name, "Test Name 10", "the door record carries the listing's own name");
   });
 
-  test("seeds the whole inventory in exactly one dispatch", async () => {
+  test("seeds the whole inventory in exactly one dispatch, and the lock rules its reads establish in one more", async () => {
 
     /* The cardinality, which is why every collection the census establishes travels as one event: an observer of the hubs must never wake to find the door state
-     * a hub reads still absent. Two dispatches would be observable here even though the end state would look identical.
+     * a hub reads still absent. Two dispatches would be observable here even though the end state would look identical. The rules read door by door afterwards
+     * land together in one more.
      */
     const { agent, official } = mockController();
 
@@ -138,7 +144,7 @@ describe("a token-only client", () => {
 
     await using client = (await connectCapturingWithDispatch(agent, { token: "t0ken" }, kinds)).client;
 
-    assert.deepEqual(kinds, ["censusApplied"], "one dispatch, and nothing else writes state at connect in this mode");
+    assert.deepEqual(kinds, [ "censusApplied", "doorStateFactsApplied" ], "one dispatch for the census and one for the rules, and nothing else at connect");
     assert.equal(client.state.snapshot().devices.size, 5);
   });
 
@@ -472,5 +478,213 @@ describe("a token-only client", () => {
     official.intercept({ method: "GET", path: DOORS_PATH }).reply(200, JSON.stringify({ code: "CODE_AUTH_FAILED", msg: "the token is not valid" }));
 
     await assert.rejects(async () => connectCapturing(agent, { token: "t0ken" }), { code: "CODE_AUTH_FAILED", name: "AccessApiError" });
+  });
+});
+
+describe("a token-only client's lock rules", () => {
+
+  // The rule read's path for one door, as the request channels report it, so a row counts the reads it sent rather than the ones the mock happened to answer.
+  const isRuleRead = (url: string): boolean => url.includes("/lock_rule");
+  const HELD = lockRuleBody({ "ended_time": 3680199856, "type": "keep_lock" });
+  const OTHER_DOOR = "00000000-0000-0000-0000-0000000000f1";
+  const UNBOUND_DOOR = "00000000-0000-0000-0000-0000000000f2";
+
+  // Count the rule reads sent while the returned handle is held, and the most that were ever in flight at once.
+  const watchRuleReads = (): Disposable & { inFlightMost: () => number; sent: () => number } => {
+
+    let inFlight = 0;
+    let most = 0;
+    let sent = 0;
+    const start = subscribeTo(channels.httpRequestStart, (message) => {
+
+      if(isRuleRead(message.url)) {
+
+        sent++;
+        inFlight++;
+        most = Math.max(most, inFlight);
+      }
+    });
+    const end = subscribeTo(channels.httpRequestEnd, (message) => {
+
+      if(isRuleRead(message.url)) {
+
+        inFlight--;
+      }
+    });
+
+    return { inFlightMost: (): number => most, sent: (): number => sent, [Symbol.dispose]: (): void => {
+
+      start[Symbol.dispose]();
+      end[Symbol.dispose]();
+    } };
+  };
+
+  test("reads each bound door's rule one at a time at connect, leaving a refused, a non-rule and an unbound door without one, in one dispatch", async () => {
+
+    const { agent, official } = mockController();
+    const log = capturingLog();
+    const kinds: string[] = [];
+
+    interceptOfficialPass(official, {
+
+      doors: doorsBody([ officialDoor({ id: DOOR_HUB, position: "close" }), officialDoor({ id: DOOR_MINI, position: "close" }),
+        officialDoor({ id: DOOR_ULTRA, position: "close" }), officialDoor({ id: OTHER_DOOR, position: "close" }),
+        officialDoor({ bound: false, id: UNBOUND_DOOR, position: "close" }) ]),
+      rules: { [DOOR_HUB]: HELD, [DOOR_ULTRA]: JSON.stringify({ code: "CODE_DEVICE_API_NOT_SUPPORTED", msg: "The API is currently not available for this device." }),
+        [OTHER_DOOR]: JSON.stringify({ code: "SUCCESS", data: { "type": 7 }, msg: "success" }) }
+    });
+
+    using reads = watchRuleReads();
+    using dispatchSub = subscribeTo(channels.storeDispatch, (message) => void kinds.push(message.kind));
+    await using client = (await connectCapturing(agent, { token: "t0ken" }, { log })).client;
+
+    assert.deepEqual(client.doorStates.get(DOOR_HUB)?.remain_unlock, { "type": "keep_lock", "until": 3680199856 }, "the held door carries its rule and its end");
+    assert.deepEqual(client.doorStates.get(DOOR_MINI)?.remain_unlock, { "type": "" }, "the idle door reads no rule");
+
+    for(const door of [ DOOR_ULTRA, OTHER_DOOR, UNBOUND_DOOR ]) {
+
+      assert.equal(Object.hasOwn(present(client.doorStates.get(door), door), "remain_unlock"), false, door + " has no rule established");
+    }
+
+    assert.equal(reads.sent(), 4, "every bound door was read, and the unbound one was not");
+    assert.equal(reads.inFlightMost(), 1, "one read at a time");
+    assert.deepEqual(kinds, [ "censusApplied", "doorStateFactsApplied" ], "the rules land in one dispatch after the census");
+    assert.deepEqual(log.entries.filter((entry) => (entry.level === "debug") && entry.message.startsWith("Read the lock rules")).map((entry) => entry.params[0]),
+      [{ "absent": 2, "read": 2 }], "and one debug line says how many were read and how many were left without a rule");
+  });
+
+  test("a controller limiting requests ends the reads at its first answer, and the doors after it have no rule established", async () => {
+
+    const { agent, official } = mockController();
+    const limited = JSON.stringify({ code: "CODE_TOO_MANY_REQUESTS", msg: "Too many requests were sent to the API in a short amount of time." });
+
+    interceptOfficialListings(official, { doors: doorsBody([ officialDoor({ id: DOOR_HUB, position: "close" }), officialDoor({ id: DOOR_MINI, position: "close" }),
+      officialDoor({ id: DOOR_ULTRA, position: "close" }) ]) });
+    official.intercept({ method: "GET", path: lockRulePath(DOOR_HUB) }).reply(429, limited);
+
+    using reads = watchRuleReads();
+    await using client = (await connectCapturing(agent, { token: "t0ken" })).client;
+
+    assert.equal(reads.sent(), 1, "the 429 ended the reads before the next went out");
+
+    for(const door of [ DOOR_HUB, DOOR_MINI, DOOR_ULTRA ]) {
+
+      assert.equal(Object.hasOwn(present(client.doorStates.get(door), door), "remain_unlock"), false, door + " has no rule established");
+    }
+  });
+
+  /* Answers that end the reads at the first door, as a controller limiting requests does: a server error the transport retries as a controller not ready yet, a
+   * server error it does not retry, which no readiness reading names, and a 400 or a 404 carrying no refusal, which the transport retries as a controller not
+   * ready yet. Every server error ends the reads on its status alone, so the readiness reading alone ends them at the 400 and the 404.
+   */
+  const unserved = [
+    { ended: "the 503 ended the reads before the next went out", label: "a server error the transport retries as a controller not ready yet", status: 503 },
+    { ended: "the 501 ended the reads before the next went out", label: "a server error the transport does not retry", status: 501 },
+    { ended: "the 400 ended the reads before the next went out", label: "a 400 carrying no refusal, which the transport retries as a controller not ready yet,",
+      status: 400 },
+    { ended: "the 404 ended the reads before the next went out", label: "a 404 carrying no refusal, which the transport retries as a controller not ready yet,",
+      status: 404 }
+  ];
+
+  for(const row of unserved) {
+
+    test(row.label + " ends the reads at its first answer, and the doors after it have no rule established", async () => {
+
+      const { agent, official } = mockController();
+
+      interceptOfficialListings(official, { doors: doorsBody([ officialDoor({ id: DOOR_HUB, position: "close" }), officialDoor({ id: DOOR_MINI, position: "close" }),
+        officialDoor({ id: DOOR_ULTRA, position: "close" }) ]) });
+      official.intercept({ method: "GET", path: lockRulePath(DOOR_HUB) }).reply(row.status, "");
+
+      using reads = watchRuleReads();
+      await using client = (await connectCapturing(agent, { token: "t0ken" })).client;
+
+      assert.equal(reads.sent(), 1, row.ended);
+
+      for(const door of [ DOOR_HUB, DOOR_MINI, DOOR_ULTRA ]) {
+
+        assert.equal(Object.hasOwn(present(client.doorStates.get(door), door), "remain_unlock"), false, door + " has no rule established");
+      }
+    });
+  }
+
+  test("a run of failing reads ends at its first, so the reads never open the breaker every request of this client goes through", async () => {
+
+    // More bound doors than the breaker's limit, each read failing with no answer: read through, they would book enough failures to open it on this client.
+    const { agent, official } = mockController();
+    const doors = Array.from({ length: ACCESS_API_ERROR_LIMIT + 1 }, (_, index) => "00000000-0000-0000-0000-0000000001" + index.toString().padStart(2, "0"));
+
+    interceptOfficialListings(official, { doors: doorsBody(doors.map((id) => officialDoor({ id, position: "close" }))) });
+
+    for(const id of doors) {
+
+      official.intercept({ method: "GET", path: lockRulePath(id) }).replyWithError(new Error("The connection dropped."));
+    }
+
+    using reads = watchRuleReads();
+    await using client = (await connectCapturing(agent, { token: "t0ken" })).client;
+
+    assert.equal(reads.sent(), 1, "the first failure ended the reads");
+    assert.equal(client.connection.isThrottled, false, "and the breaker stands closed");
+  });
+
+  test("an abort while a rule read is in flight tears the connect down as the abort it is", async () => {
+
+    const { agent, official } = mockController();
+    const clock = new TestClock();
+    const controller = new AbortController();
+    let built = false;
+
+    interceptOfficialListings(official, { doors: doorsBody([officialDoor({ id: DOOR_HUB, position: "close" })]) });
+    official.intercept({ method: "GET", path: lockRulePath(DOOR_HUB) }).reply(200, HELD).delay(2000);
+
+    using reads = watchRuleReads();
+    using doorReads = countDoorReads();
+    const connecting = AccessClient.connect({ clock, dispatcher: agent, host: HOST, refreshIntervalMs: 1000, signal: controller.signal, token: "t0ken",
+      webSocket: () => {
+
+        built = true;
+
+        return new FakeWebSocket();
+      } });
+
+    await settleUntil(() => reads.sent() === 1, { description: "the rule read to be in flight" });
+    controller.abort();
+
+    await assert.rejects(connecting, AccessAbortedError);
+    assert.equal(built, false, "no notification socket was opened for a connect that never completed");
+
+    clock.advance(5000);
+    await settle();
+
+    assert.equal(doorReads.count(), 1, "the failsafe was disposed with the store, so no refresh pass followed the rejection");
+  });
+
+  test("the refresh failsafe re-reads the listings and no lock rule", async () => {
+
+    const { agent, official } = mockController();
+    const clock = new TestClock();
+    let listings = 0;
+
+    interceptOfficialPass(official, { rules: { [DOOR_HUB]: HELD } });
+
+    await using client = (await connectCapturing(agent, { clock, refreshIntervalMs: 1000, token: "t0ken" })).client;
+
+    using reads = watchRuleReads();
+    using startSub = subscribeTo(channels.httpRequestStart, (message) => {
+
+      if(message.url.endsWith(DEVICES_PATH)) {
+
+        listings++;
+      }
+    });
+
+    interceptOfficialListings(official);
+    clock.advance(1000);
+    await settleUntil(() => listings === 1, { description: "the refresh pass to read the listings" });
+    await settle();
+
+    assert.equal(reads.sent(), 0, "the refresh read no rule");
+    assert.deepEqual(client.doorStates.get(DOOR_HUB)?.remain_unlock, { "type": "keep_lock", "until": 3680199856 }, "and the rule connect read stands");
   });
 });

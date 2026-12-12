@@ -16,8 +16,9 @@ const USAGE = [
   "Usage: ufa watch state [--json] [--count=N] [--duration=30s] [--debug]",
   "",
   "Print the per-door state established at connect, then stream it as it changes, until Ctrl-C or until a --count or --duration bound is reached.",
-  "Door state is seeded in every mode - from the topology's hardware readings with credentials, from the official doors read with a token - and",
-  "corrected live by the notification stream, so a quiet site still answers immediately with what connect established.",
+  "Door state is seeded in every mode - from the controller's dashboard with credentials, the topology's hardware readings standing in where that",
+  "read fails, and from the official doors read with a token - and corrected live by the notification stream, so a quiet site still answers",
+  "immediately with what connect established.",
   "",
   "Options:",
   "  --json           One JSON object per emission, keyed by door id, as NDJSON.",
@@ -32,10 +33,11 @@ const USAGE = [
 ].join("\n");
 
 // Describe one door's state as its established members, staying silent on what no source has said - an absent member is "not established", which is different from
-// a reported "none".
+// a reported "none", and a lock rule's empty type is the controller saying no rule stands, which is different again from a rule nothing has established.
 function describeEntry(entry: AccessDoorStateEntry): string {
 
   const parts: string[] = [];
+  const rule = entry.remain_unlock?.type;
 
   if(entry.dps !== undefined) {
 
@@ -45,6 +47,11 @@ function describeEntry(entry: AccessDoorStateEntry): string {
   if(entry.lock !== undefined) {
 
     parts.push("lock " + entry.lock);
+  }
+
+  if(rule !== undefined) {
+
+    parts.push((rule === "") ? "no rule" : "rule " + rule);
   }
 
   if(entry.dps_connected !== undefined) {

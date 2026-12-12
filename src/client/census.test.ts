@@ -7,7 +7,7 @@
 import { DOOR_HUB, FLOOR_2026, MINI_ID, READER_ID, UAH_ID, ULTRA_ID } from "../protocol/capture.helpers.ts";
 import { accessOfficialDevicesFixture, accessOfficialDoorsFixture } from "../official/devices.fixtures.ts";
 import { describe, test } from "node:test";
-import { doorStateEntry, officialDeviceRecord, officialDoorRecord } from "./census.ts";
+import { doorStateEntry, officialDeviceRecord, officialDoorRecord, officialLockRuleEntry } from "./census.ts";
 import { isTamperCapable, tamperState } from "../state/selectors.ts";
 import type { AccessOfficialDevice } from "../official/devices.ts";
 import type { AccessOfficialDoor } from "../official/spaces.ts";
@@ -275,6 +275,29 @@ describe("the two censuses describe one controller", () => {
       const doors = new Set(group.map((device) => officialDeviceRecord(device).location_id));
 
       assert.equal(doors.size, 1, "a group whose members served different doors could not be flattened");
+    }
+  });
+});
+
+describe("officialLockRuleEntry", () => {
+
+  test("projects a rule as the fact it establishes, carrying its end only above zero", () => {
+
+    // A held rule carries its end, and the idle answer a live controller gives a door no rule holds carries the empty type alone, as a report's omission reads.
+    assert.deepEqual(officialLockRuleEntry(DOOR_HUB, { "ended_time": 3680199856, "type": "keep_lock" }),
+      { "location_id": DOOR_HUB, "remain_unlock": { "type": "keep_lock", "until": 3680199856 } });
+    assert.deepEqual(officialLockRuleEntry(DOOR_HUB, { "ended_time": 0, "type": "" }), { "location_id": DOOR_HUB, "remain_unlock": { "type": "" } });
+    assert.deepEqual(officialLockRuleEntry(DOOR_HUB, { "ended_time": 1786743856, "type": "schedule" }),
+      { "location_id": DOOR_HUB, "remain_unlock": { "type": "schedule", "until": 1786743856 } });
+  });
+
+  test("projects an answer that is no rule to nothing", () => {
+
+    const answers = [ null, undefined, "keep_lock", [], {}, { "ended_time": 0 }, { "type": "" }, { "ended_time": "0", "type": "" }, { "ended_time": 0, "type": 7 } ];
+
+    for(const [ index, answer ] of answers.entries()) {
+
+      assert.equal(officialLockRuleEntry(DOOR_HUB, answer), undefined, "answer " + index.toString());
     }
   });
 });

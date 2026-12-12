@@ -141,9 +141,10 @@ get doorState():
   | undefined;
 ```
 
-The door's live state: what it last reported, or what its serving hardware was read to establish before it had reported anything.
+The door's live state: what it last reported, what the controller's dashboard read stated of it, the facts the official API's door listing gave, the lock rule
+a token-only client's rule read established, or, before any of those said anything, what its serving hardware was read to establish.
 
-A door reached this way is `undefined` only when neither source had anything to say about it. The members are individually optional for the same reason, so a
+A door reached this way is `undefined` only when no source had anything to say about it. The members are individually optional for the same reason, so a
 reading established from hardware flags states what those flags proved and stays silent on the rest. Reading it through the hub is what keeps a consumer from
 having to re-derive which door this hardware drives, which is a resolution the hub already owns.
 

@@ -4,8 +4,8 @@
  * assertions these tests assert reference identity in both directions: a change must mint a new reference on the path it touched, and a no-change must return the
  * very same object. The topology fixtures are real controller documents, so the flattening and pruning assertions run against wire material rather than mock shapes.
  */
-import type { AccessBootstrapConfig, AccessControllerConfig, AccessDeviceConfig, AccessDeviceConfigPayload, AccessDeviceEntryConfig, AccessEventPacket,
-  AccessKnownJsonValue } from "../types/index.ts";
+import type { AccessBootstrapConfig, AccessControllerConfig, AccessDeviceConfig, AccessDeviceConfigPayload, AccessDeviceEntryConfig, AccessDoorStateEntry,
+  AccessEventPacket, AccessKnownJsonValue } from "../types/index.ts";
 import type { AccessState, AccessStateDevice, AccessStateDoor } from "./reducer.ts";
 import type { AccessTypedEvent, LOCATION_NOTIFICATION_MEMBERS } from "./events.ts";
 import { DEVICE_NOTIFICATION_MEMBERS, classifyPacket } from "./events.ts";
@@ -332,6 +332,55 @@ describe("applyBootstrap door-state seeding", () => {
     const restored = reduce(state, bootstrapEvent(structuredClone(accessBootstrap2026Fixture)));
 
     assert.equal(restored.doorStates.get(DOOR_MINI)?.dps, "none");
+  });
+});
+
+describe("bootstrapLoaded door states from the dashboard", () => {
+
+  // A dashboard entry on the key set the read answers each door with, its lock rule present only while one stands, so a row varies just the members it is about.
+  const stated = (locationId: string, members: Record<string, unknown> = {}): AccessDoorStateEntry => ({ "dps": "close", "dps_connected": true,
+    "emergency": { "hardware": "none", "software": "none" }, "is_unavailable": false, "location_id": locationId, "lock": "locked", "remain_unlock": { "type": "" },
+    "unlock_suspend": { "status": "end", "unlock_type": "" }, ...members });
+  const withStates = (doorStates: readonly AccessDoorStateEntry[]): AccessTypedEvent => ({ data: structuredClone(accessBootstrap2026Fixture), doorStates,
+    kind: "bootstrapLoaded" });
+
+  test("lands each stated door in the dispatch that lands the doors, and seeds only the doors it did not state", () => {
+
+    const held = stated(DOOR_MINI, { "remain_unlock": { "state": "locked", "type": "keep_lock", "until": 3680199856 } });
+    const state = reduce(createInitialState(), withStates([held]));
+
+    assert.equal(state.doors.size, 3, "the doors arrive in the same step");
+    assert.deepEqual(state.doorStates.get(DOOR_MINI), held, "the stated door reads the dashboard's entry, its rule included");
+    assert.deepEqual(state.doorStates.get(DOOR_HUB), { "dps": "none", "dps_connected": false, "location_id": DOOR_HUB, "lock": "locked" },
+      "and a door it did not state is seeded from the topology, its rule not established");
+  });
+
+  test("replaces a door's held entry as a report does, so an alarm the read no longer names has cleared", () => {
+
+    const alarmed = reduce(stateFrom(accessBootstrap2026Fixture), { device: { id: MINI_ID, payload: {} }, eventName: "access.data.v2.device.update",
+      kind: "doorStateChanged", states: [stated(DOOR_MINI, { "alarms": [{ "type": "force_unlock" }], "dps": "open" })] });
+    const refreshed = reduce(alarmed, withStates([stated(DOOR_MINI)]));
+
+    assert.deepEqual(alarmed.doorStates.get(DOOR_MINI)?.alarms, [{ "type": "force_unlock" }]);
+    assert.deepEqual(refreshed.doorStates.get(DOOR_MINI), stated(DOOR_MINI), "the read's whole statement stands, and the alarm it omits is gone");
+  });
+
+  test("never admits an entry for a door the document does not carry, so a refresh naming one changes nothing", () => {
+
+    const state = reduce(createInitialState(), withStates([stated(DOOR_MINI)]));
+    const again = reduce(state, withStates([ stated(DOOR_MINI), stated("00000000-0000-0000-0000-0000000000ff") ]));
+
+    assert.equal(again.doorStates.has("00000000-0000-0000-0000-0000000000ff"), false);
+    assert.equal(Object.is(again, state), true, "an entry for an unknown door neither lands nor wakes anything on its way out");
+  });
+
+  test("keeps every reference through a refresh whose read restates each door unchanged", () => {
+
+    const state = reduce(createInitialState(), withStates([ stated(DOOR_HUB), stated(DOOR_MINI), stated(DOOR_ULTRA) ]));
+    const again = reduce(state, withStates([ stated(DOOR_HUB), stated(DOOR_MINI), stated(DOOR_ULTRA) ]));
+
+    assert.equal(Object.is(again, state), true);
+    assert.equal(Object.is(again.doorStates, state.doorStates), true, "the door-state map is the one held before the refresh");
   });
 });
 

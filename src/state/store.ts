@@ -16,8 +16,8 @@
  *
  * The store also owns the **refresh failsafe**: on a fixed cadence (default {@link ACCESS_BOOTSTRAP_REFRESH_INTERVAL}) it invokes the injected `refresh` callback,
  * which re-seeds the store from whatever the composition root seeded it from. The loop assumes nothing about what a refresh is - the callback reads what its mode
- * can reach and applies it through the store's own methods - so one mechanism serves a client re-fetching its document pair and a client re-reading the official
- * API's listings alike. The reducer's reconciliation leaves every device and door record untouched by a refresh that finds no drift, so no observer of them wakes
+ * can reach and applies it through the store's own methods - so one mechanism serves a client re-fetching its documents and a client re-reading the official API's
+ * listings alike. The reducer's reconciliation leaves every device and door record untouched by a refresh that finds no drift, so no observer of them wakes
  * until something has actually changed; a credential refresh's controller document usually differs on the host's uptime, so the state reference, the dispatch
  * channel, and the debug line still move. Taking a callback rather than a transport reference keeps the store at the data layer, where it performs no I/O of its
  * own and is testable with a fake refresh and a fake `Clock`. The mechanism lives here, beside the chokepoint it feeds; the policy of what that callback does, and
@@ -36,17 +36,21 @@ import { noopLog } from "../logging.ts";
 import { wallClock } from "../clock.ts";
 
 /**
- * The pair of documents one refresh pass carries. The controller describes itself in two independent documents - a topology document naming its floors, doors, and
- * hardware, and an information document naming the controller and the host it runs on - so a refresh that fetched only one would leave the other to go stale.
+ * The documents one refresh pass carries. The controller describes itself in independent documents - a topology document naming its floors, doors, and hardware,
+ * and an information document naming the controller and the host it runs on - so a refresh that fetched only one would leave the other to go stale. Beside them
+ * travel the door states the controller's dashboard read states for each door, in the shape its notification carriers report them.
  *
  * `controller` is nullable so that a composition root may refresh the topology alone, which is what a caller that has no use for the controller document does
- * rather than fetching one and discarding it.
+ * rather than fetching one and discarding it. `doorStates` is absent where no dashboard read answered, so a pass that read none leaves door state to the reports
+ * and the topology seed. Each entry replaces the held entry of a door the topology carries, as a report does, which accepts a window: a door that reports while
+ * the read is in flight reads the read's older entry until it reports again or the next refresh restates it.
  *
  * @category State
  */
 export interface AccessRefreshDocuments {
 
   controller: Nullable<AccessControllerConfig>;
+  doorStates?: readonly AccessDoorStateEntry[];
   topology: AccessBootstrapConfig;
 }
 
@@ -69,7 +73,7 @@ export interface AccessCensus {
  * Construction options for {@link StateStore}.
  *
  * - `refresh` is the callback the failsafe invokes to re-seed the store from whatever the composition root seeded it from. It reads what its mode can reach and
- *   applies it through the store's own methods, exactly as the composition root's recovery closure does, so the order a document pair is applied in stays owned by
+ *   applies it through the store's own methods, exactly as the composition root's recovery closure does, so the order the documents are applied in stays owned by
  *   the store's own `applyRefreshDocuments` and the loop assumes nothing about what a refresh is. A composition root wires it to a transport request and a test
  *   wires a fake. Injecting a function rather than a transport is what keeps the store at the data layer and deterministically testable. Omitting it says there is
  *   no source to re-seed from: the failsafe then does not exist rather than existing with nothing to call. It receives the loop's own lifetime signal, so a read
@@ -351,17 +355,19 @@ export class StateStore implements AsyncDisposable {
   }
 
   /**
-   * Apply one refresh pass's pair of documents, in the order the store owns.
+   * Apply one refresh pass's documents, in the order the store owns.
    *
    * The controller document is dispatched before the topology, so an observer watching the controller - the reboot detection above all - sees the fresh host
-   * information before the topology reconciliation's own notifications land. Every caller goes through this one method rather than replicating that order: the
-   * client's refresh closure the failsafe invokes, its connect seed, and its recovery re-bootstrap.
+   * information before the topology reconciliation's own notifications land. The dashboard's door states travel with the topology in one dispatch, so a door's
+   * state lands in the step that lands the door. Every caller goes through this one method rather than replicating that order: the client's refresh closure the
+   * failsafe invokes, its connect seed, and its recovery re-bootstrap.
    *
-   * A pair carrying no controller document dispatches the topology alone, which is how a caller that refreshed only the topology says so.
+   * Documents carrying no controller document dispatch the topology alone, which is how a caller that refreshed only the topology says so, and documents carrying
+   * no door states leave door state to the reports and the topology seed.
    *
    * Package-internal, like {@link StateStore.dispatch}.
    *
-   * @param documents - The pair one refresh pass fetched.
+   * @param documents - The documents one refresh pass fetched.
    *
    * @internal
    */
@@ -374,7 +380,7 @@ export class StateStore implements AsyncDisposable {
       this.dispatch({ data: documents.controller, kind: "controllerChanged" });
     }
 
-    this.dispatch({ data: documents.topology, kind: "bootstrapLoaded" });
+    this.dispatch({ data: documents.topology, ...((documents.doorStates !== undefined) && { doorStates: documents.doorStates }), kind: "bootstrapLoaded" });
     this.#logApplied("the refresh documents", before);
   }
 

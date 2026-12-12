@@ -120,8 +120,8 @@ readonly [`AccessDevice`](../interfaces/AccessDevice.md)[]
 get doorStates(): ReadonlyMap<string, AccessDoorStateEntryInterface>;
 ```
 
-The live state of every door, keyed by door identity: seeded at connect from what each mode's read establishes, corrected live by the stream. An entry is
-absent only where neither source had anything to say about that door.
+The live state of every door, keyed by door identity: seeded at connect from what each mode's reads establish, corrected live by the stream. An entry is
+absent only where no source had anything to say about that door.
 
 ##### Returns
 
@@ -510,11 +510,17 @@ static connect(opts): Promise<AccessClient>;
 Connect to an Access controller. Authenticates, fetches what the supplied identities can reach, seeds the state model, brings the realtime channel up, and
 determines the account's privilege - all as one operation.
 
-**Credentials, a token, or both.** Credentials reach the Access application's own endpoints and are what the topology document and the privilege verdict come
-from. A token reaches the published API and is what `official`, the routed commands' preferred path, and a credential-less client's own inventory come from.
-Supplying both gives a client everything: state seeded from the topology and corrected by the official read, with each routed command taking whichever path
-serves it. A token must be allowed to view doors: the door listing is the read that verifies a token at connect, and the read that tells a token the controller
-refuses from one it refuses a single permission, so a token that may not view doors is refused as a whole.
+**Credentials, a token, or both.** Credentials reach the Access application's own endpoints and are what the topology document, the dashboard's door states, and
+the privilege verdict come from. A token reaches the published API and is what `official`, the routed commands' preferred path, and a credential-less client's
+own inventory come from. Supplying both gives a client everything: state seeded from the topology and the dashboard, the official read correcting the doors the
+dashboard did not state, with each routed command taking whichever path serves it. A token must be allowed to view doors: the door listing is the read that
+verifies a token at connect, and the read that tells a token the controller refuses from one it refuses a single permission, so a token that may not view doors
+is refused as a whole.
+
+**Door state with credentials.** Beside the topology, a client holding credentials reads the state of every door a hub drives from the controller's dashboard,
+in the shape the notification stream reports it in, the lock rule included, and reads it again on every refresh and every recovery. That read never fails a
+connect: where it fails, each door is seeded from the topology's hardware readings, and its lock rule is unknown until the door reports. A door that reports
+while a refresh's read is in flight reads that read's older entry until it reports again or the next refresh restates it.
 
 **A token-only client is a first-class client with a smaller surface, not a degraded one.** What a token reaches on the wire is exactly what it exposes. Its
 device and door inventory is seeded from the official API's own listings, so `devices`, `hubs`, `device()`, and `hub()` answer with records carrying what those
@@ -526,7 +532,9 @@ refused it connects with an empty inventory and says so once in the log. `isAdmi
 account whose privilege could be determined and the controller document is not something the published API serves. Restart detection is inert for that same
 reason - it watches the controller document's uptime, and there is none - while recovery from a dropped notification channel runs exactly as it does in any
 other mode. Door state and the inventory are seeded from the official reads, corrected live by the official notification socket, and re-read by the refresh
-failsafe and on recovery.
+failsafe and on recovery. Each door the listing binds to a hub also has its lock rule read, at connect and on recovery alone, one door at a time and stopping
+at the first sign the controller is limiting requests or not serving them, so a door left unread has no rule established; and because the refresh failsafe
+reads no rule, a timed rule whose end has passed stays until its door reports.
 
 #### Parameters
 

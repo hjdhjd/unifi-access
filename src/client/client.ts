@@ -25,7 +25,8 @@
  *
  * @module AccessClient
  */
-import { AccessAbortedError, AccessApiError, AccessBootstrapError, AccessCapabilityError, isPrivilegeRefusal } from "../errors.ts";
+import { AccessAbortedError, AccessApiError, AccessBootstrapError, AccessCapabilityError, RecoverableError, isPrivilegeRefusal, readinessOfStatus,
+  statusErrorOf } from "../errors.ts";
 import type { AccessApiMode, AccessApiOverride, AccessCapabilities } from "./routing.ts";
 import type { AccessBootstrapConfig, AccessControllerConfig, AccessDoorStateEntry, AccessEventPacket, Nullable } from "../types/index.ts";
 import type { AccessConnectionTransitionPayload, AccessStoreDispatchPayload } from "../diagnostics.ts";
@@ -34,7 +35,9 @@ import { AccessRoutingService, directPathServes, isOfficialApiAbsent, isTokenRef
 import type { AccessTypedEvent, AccessWireEvent } from "../protocol/events.ts";
 import type { ConnectionTransition, ThrottleSource } from "./connection.ts";
 import { EventStream, directNotificationUrl } from "../transport/events-stream.ts";
-import { doorStateEntry, officialDeviceRecord, officialDoorRecord } from "./census.ts";
+import { Transport, controllerServing } from "../transport/http.ts";
+import { classifyPacket, dashboardDoorStates } from "../protocol/events.ts";
+import { doorStateEntry, officialDeviceRecord, officialDoorRecord, officialLockRuleEntry } from "./census.ts";
 import { officialDoorListingUrl, officialHost, officialNotificationUrl } from "../official/endpoints.ts";
 import { selectController, selectControllerName, selectDoorStates } from "../state/selectors.ts";
 import { ACCESS_API_PATH_PREFIX } from "../settings.ts";
@@ -44,6 +47,7 @@ import type { AccessDeviceContext } from "../devices/context.ts";
 import { AccessDeviceRegistry } from "../devices/registry.ts";
 import type { AccessHub } from "../devices/hub.ts";
 import type { AccessLogging } from "../logging.ts";
+import type { AccessOfficialDoor } from "../official/spaces.ts";
 import type { AccessRefreshDocuments } from "../state/store.ts";
 import type { AccessStateDevice } from "../protocol/reducer.ts";
 import type { AccessWebSocket } from "../transport/ws.ts";
@@ -56,10 +60,9 @@ import { OfficialApi } from "../official/api.ts";
 import { StateStore } from "../state/store.ts";
 import type { StreamOptions } from "../event-bus.ts";
 import { TokenSession } from "../official/session.ts";
-import { Transport } from "../transport/http.ts";
 import { channels } from "../diagnostics.ts";
-import { classifyPacket } from "../protocol/events.ts";
 import { controllerAuthority } from "../transport/url-host.ts";
+import { isPlainObject } from "../protocol/plain-object.ts";
 import { noopLog } from "../logging.ts";
 import { readResultEnvelope } from "../protocol/envelope.ts";
 import { singleFlight } from "../single-flight.ts";
@@ -182,6 +185,13 @@ function topologyUrl(host: string): string {
   return "https://" + host + ACCESS_API_PATH_PREFIX + "/devices/topology4";
 }
 
+// The dashboard read, which states every door a hub drives that the session can see, each in the shape a notification carrier reports it in, the lock rule
+// included: the expansion is what asks the controller to attach each device's door states, which it builds with the builder its notification carriers use.
+function dashboardUrl(host: string): string {
+
+  return "https://" + host + ACCESS_API_PATH_PREFIX + "/dashboard/locations?expand[]=device.lock_state";
+}
+
 function controllerUrl(host: string): string {
 
   return "https://" + host + ACCESS_API_PATH_PREFIX + "/access/info";
@@ -198,13 +208,15 @@ async function sendDoorListing(transport: Transport, host: string, opts: { probe
 }
 
 /* The sentences a bootstrap read speaks, each held once. The configuration and topology subjects are the tail every message reporting a failure to read a document
- * ends in, whichever stage it failed at, and the documents subject is the tail of the message reporting a pair that was read and could not be applied; the refusal
- * sentences are what a refused read falls back to when the controller sent no message of its own, each naming the read that drew it; and the absent-document
- * sentences say the controller reported success and then sent nothing to read.
+ * ends in, whichever stage it failed at, and the documents subject is the tail of the message reporting documents that were read and could not be applied; the
+ * refusal sentences are what a refused read falls back to when the controller sent no message of its own, each naming the read that drew it; and the
+ * absent-document sentences say the controller reported success and then sent nothing to read.
  */
 const CONFIGURATION_SUBJECT = "the UniFi Access controller configuration.";
 const CONTROLLER_DOCUMENT_ABSENT = "The controller information endpoint answered with no document.";
 const CONTROLLER_READ_REFUSED = "The UniFi Access controller refused the controller information read.";
+const DASHBOARD_LOCATIONS_ABSENT = "The dashboard endpoint answered with no list of locations.";
+const DASHBOARD_READ_REFUSED = "The UniFi Access controller refused the dashboard door state read.";
 const DOCUMENTS_SUBJECT = "the UniFi Access controller documents to the state model.";
 const TOPOLOGY_DOCUMENT_ABSENT = "The topology endpoint answered with no document.";
 const TOPOLOGY_READ_REFUSED = "The UniFi Access controller refused the topology read.";
@@ -225,11 +237,11 @@ function bootstrapFailure(error: unknown, subject: string): AccessBootstrapError
   return new AccessBootstrapError("Unable to parse " + subject, { cause: error, stage: "parse" });
 }
 
-/* Apply a fetched document pair to the store, classifying a failure to fold it as the apply stage. The documents arrived and decoded, so neither the fetch nor the
+/* Apply fetched documents to the store, classifying a failure to fold them as the apply stage. The documents arrived and decoded, so neither the fetch nor the
  * parse stage describes what went wrong: a throw here is a wire shape the reducer does not model or a fault in the reducer itself, and naming it apart is what points
  * a report at the right fix. The read classification above is deliberately not reused, because it would report a reducer throw as a body that failed to parse.
- * Every site that applies the pair goes through here - the connect seed, the refresh failsafe, and a recovery re-bootstrap - so the stage reads the same wherever
- * the fold fails.
+ * Every site that applies the documents goes through here - the connect seed, the refresh failsafe, and a recovery re-bootstrap - so the stage reads the same
+ * wherever the fold fails.
  */
 function applyBootstrapDocuments(store: StateStore, documents: AccessRefreshDocuments): void {
 
@@ -242,20 +254,59 @@ function applyBootstrapDocuments(store: StateStore, documents: AccessRefreshDocu
   }
 }
 
-/* Fetch both of the controller's documents concurrently and unwrap them. They are independent requests describing independent things, so fetching them in sequence
- * would double the latency of every refresh for no benefit.
+/* Fetch the controller's documents concurrently and unwrap them. They are independent requests describing independent things, so fetching them in sequence would
+ * multiply the latency of every refresh for no benefit.
  *
- * Failures are classified by what they mean rather than by where they were caught. The controller not handing over a document is the fetch stage, whether it
- * declined by status or inside the envelope it answered a 2xx with; the document arriving and not being the document is the parse stage. Transport-level failures
- * propagate as the typed errors they already are. The topology endpoint answers with a single-element collection rather than a bare document, so a missing element
- * is a parse-stage failure rather than something to paper over with an empty topology.
+ * Failures of the controller and topology documents are classified by what they mean rather than by where they were caught. The controller not handing over a
+ * document is the fetch stage, whether it declined by status or inside the envelope it answered a 2xx with; the document arriving and not being the document is the
+ * parse stage. Transport-level failures propagate as the typed errors they already are. The topology endpoint answers with a single-element collection rather than
+ * a bare document, so a missing element is a parse-stage failure rather than something to paper over with an empty topology.
+ *
+ * The dashboard's door states are read beside them and never fail the pass. Anything that read can raise short of an abort - a send that fails, a status, a body
+ * that will not decode, a refusal in its envelope, a payload carrying no list of locations - leaves `doorStates` absent and says so once at debug level, because
+ * the other documents still seed a working client and door state falls back to the reports and the topology seed. An abort is the caller ending the pass, and
+ * propagates exactly as it does from the other reads. A refusal is not remembered: each pass asks again, which costs one request per interval and recovers on its
+ * own once the controller answers it.
  */
-async function fetchBootstrapPair(transport: Transport, host: string, opts: { probe?: boolean; signal?: AbortSignal } = {}): Promise<AccessRefreshDocuments> {
+async function fetchBootstrapDocuments(transport: Transport, host: string,
+  opts: { log: AccessLogging; probe?: boolean; signal?: AbortSignal }): Promise<AccessRefreshDocuments> {
 
   const send = (url: string): ReturnType<Transport["send"]> => transport.send(url,
     { ...((opts.probe === true) && { probe: true }), ...((opts.signal !== undefined) && { signal: opts.signal }) });
 
-  const [ controllerResponse, topologyResponse ] = await Promise.all([ send(controllerUrl(host)), send(topologyUrl(host)) ]);
+  const readDoorStates = async (): Promise<readonly AccessDoorStateEntry[] | undefined> => {
+
+    try {
+
+      const response = await send(dashboardUrl(host));
+
+      response.ensureOk();
+
+      const payload = readResultEnvelope(response.json<unknown>(), DASHBOARD_READ_REFUSED).data;
+
+      // An empty list of locations states no door, while a payload with no list at all is not the shape this read answers in, so that payload fails the read as
+      // an unreadable one rather than passing for a read that stated no door.
+      if(!isPlainObject(payload) || !Array.isArray(payload["locations"])) {
+
+        throw new TypeError(DASHBOARD_LOCATIONS_ABSENT);
+      }
+
+      return dashboardDoorStates(payload);
+    } catch(error) {
+
+      if(error instanceof AccessAbortedError) {
+
+        throw error;
+      }
+
+      opts.log.debug("Unable to read the door states from the UniFi Access controller dashboard; this pass leaves door state to the reports and the topology seed.",
+        { error });
+
+      return undefined;
+    }
+  };
+
+  const [ controllerResponse, topologyResponse, doorStates ] = await Promise.all([ send(controllerUrl(host)), send(topologyUrl(host)), readDoorStates() ]);
 
   try {
 
@@ -294,7 +345,7 @@ async function fetchBootstrapPair(transport: Transport, host: string, opts: { pr
       throw new TypeError(TOPOLOGY_DOCUMENT_ABSENT);
     }
 
-    return { controller, topology };
+    return { controller, ...((doorStates !== undefined) && { doorStates }), topology };
   } catch(error) {
 
     throw bootstrapFailure(error, CONFIGURATION_SUBJECT);
@@ -396,11 +447,17 @@ export class AccessClient implements AsyncDisposable {
    * Connect to an Access controller. Authenticates, fetches what the supplied identities can reach, seeds the state model, brings the realtime channel up, and
    * determines the account's privilege - all as one operation.
    *
-   * **Credentials, a token, or both.** Credentials reach the Access application's own endpoints and are what the topology document and the privilege verdict come
-   * from. A token reaches the published API and is what `official`, the routed commands' preferred path, and a credential-less client's own inventory come from.
-   * Supplying both gives a client everything: state seeded from the topology and corrected by the official read, with each routed command taking whichever path
-   * serves it. A token must be allowed to view doors: the door listing is the read that verifies a token at connect, and the read that tells a token the controller
-   * refuses from one it refuses a single permission, so a token that may not view doors is refused as a whole.
+   * **Credentials, a token, or both.** Credentials reach the Access application's own endpoints and are what the topology document, the dashboard's door states, and
+   * the privilege verdict come from. A token reaches the published API and is what `official`, the routed commands' preferred path, and a credential-less client's
+   * own inventory come from. Supplying both gives a client everything: state seeded from the topology and the dashboard, the official read correcting the doors the
+   * dashboard did not state, with each routed command taking whichever path serves it. A token must be allowed to view doors: the door listing is the read that
+   * verifies a token at connect, and the read that tells a token the controller refuses from one it refuses a single permission, so a token that may not view doors
+   * is refused as a whole.
+   *
+   * **Door state with credentials.** Beside the topology, a client holding credentials reads the state of every door a hub drives from the controller's dashboard,
+   * in the shape the notification stream reports it in, the lock rule included, and reads it again on every refresh and every recovery. That read never fails a
+   * connect: where it fails, each door is seeded from the topology's hardware readings, and its lock rule is unknown until the door reports. A door that reports
+   * while a refresh's read is in flight reads that read's older entry until it reports again or the next refresh restates it.
    *
    * **A token-only client is a first-class client with a smaller surface, not a degraded one.** What a token reaches on the wire is exactly what it exposes. Its
    * device and door inventory is seeded from the official API's own listings, so `devices`, `hubs`, `device()`, and `hub()` answer with records carrying what those
@@ -412,7 +469,9 @@ export class AccessClient implements AsyncDisposable {
    * account whose privilege could be determined and the controller document is not something the published API serves. Restart detection is inert for that same
    * reason - it watches the controller document's uptime, and there is none - while recovery from a dropped notification channel runs exactly as it does in any
    * other mode. Door state and the inventory are seeded from the official reads, corrected live by the official notification socket, and re-read by the refresh
-   * failsafe and on recovery.
+   * failsafe and on recovery. Each door the listing binds to a hub also has its lock rule read, at connect and on recovery alone, one door at a time and stopping
+   * at the first sign the controller is limiting requests or not serving them, so a door left unread has no rule established; and because the refresh failsafe
+   * reads no rule, a timed rule whose end has passed stays until its door reports.
    *
    * @param opts - The controller address, at least one identity, and the optional injected dependencies.
    *
@@ -550,17 +609,17 @@ export class AccessClient implements AsyncDisposable {
       await officialTransport?.[Symbol.asyncDispose]();
     };
 
-    /* The document pair's own coalescing gate. Every caller that reaches for the pair - the initial connect, the refresh failsafe, and a recovery re-bootstrap -
-     * shares it, and some of them can overlap freely, so sharing one fetch is what keeps a stale controller document from landing on top of a fresher one and
-     * letting a recovering client read a restart that had already been accounted for.
+    /* The documents' own coalescing gate. Every caller that reaches for them - the initial connect, the refresh failsafe, and a recovery re-bootstrap - shares it,
+     * and some of them can overlap freely, so sharing one fetch is what keeps a stale controller document from landing on top of a fresher one and letting a
+     * recovering client read a restart that had already been accounted for.
      *
      * A caller that wanted a recovery trial and joins a fetch already in flight as an ordinary request accepts that request's fate. If the breaker refuses it, that
      * recovery attempt fails and the loop retries on its own schedule with a fresh trial, so the case is self-correcting rather than a stall. A joiner re-applying
-     * the same resolved pair is absorbed by the reducer, which returns the same state for documents it has already reconciled.
+     * the same resolved documents is absorbed by the reducer, which returns the same state for documents it has already reconciled.
      */
-    const fetchPair = singleFlight((documentTransport: Transport, fetchOpts: { probe?: boolean; signal?: AbortSignal } = {}): Promise<AccessRefreshDocuments> => {
+    const fetchDocuments = singleFlight((documentTransport: Transport, fetchOpts: { probe?: boolean; signal?: AbortSignal } = {}): Promise<AccessRefreshDocuments> => {
 
-      return fetchBootstrapPair(documentTransport, authority, fetchOpts);
+      return fetchBootstrapDocuments(documentTransport, authority, { log, ...fetchOpts });
     });
 
     /* Whether this client's official surface is usable. It begins as whether a facade was built at all, and the seed below can settle it false for a controller that
@@ -587,7 +646,7 @@ export class AccessClient implements AsyncDisposable {
       // ordinary request.
       if(direct !== null) {
 
-        documents = await fetchPair(direct.transport, (opts.signal !== undefined) ? { signal: opts.signal } : {});
+        documents = await fetchDocuments(direct.transport, (opts.signal !== undefined) ? { signal: opts.signal } : {});
       }
     } catch(error) {
 
@@ -595,6 +654,12 @@ export class AccessClient implements AsyncDisposable {
 
       throw error;
     }
+
+    /* The doors the connect's dashboard read stated, read once from the documents that read returned. The official seed on a client holding credentials and a token
+     * leaves these doors as the dashboard stated them, and it reads this set rather than the documents, so the seed's closure, which lives as long as the client,
+     * holds no reference to them.
+     */
+    const statedDoors: ReadonlySet<string> = new Set((documents?.doorStates ?? []).map((entry) => entry.location_id));
 
     /* Whether the token was refused the device listing. A token is granted its permissions when it is issued and keeps them for its life, so a refusal of one listing is
      * a fact about this client rather than about the moment it asked, and it is held as the routing tier holds its capability verdicts: set on the refusal, never
@@ -628,42 +693,104 @@ export class AccessClient implements AsyncDisposable {
     };
 
     /* Seed from what the official API says, which is also how a token is verified. Where there is a topology the listings contribute door facts alone; where there
-     * is none they are the census, and the devices, the doors, and their state land together. Declared before the store because the store's options read this
-     * binding for the refresh failsafe; its body reads the store lazily, which is what makes the order work.
+     * is none they are the census, and the devices, the doors, and their state land together. The door listing it read is handed back, which is what the lock-rule
+     * seed below walks. Declared before the store because the store's options read this binding for the refresh failsafe; its body reads the store lazily, which
+     * is what makes the order work.
      *
      * It is single-flighted because every caller that reaches for it - the connect seed, the refresh failsafe, and a recovery re-seed - shares it on the same
-     * terms the document pair is single-flighted: overlapping callers share one reading, so two passes cannot settle out of order and restate a stale listing
-     * over a fresh one.
+     * terms the documents are single-flighted: overlapping callers share one reading, so two passes cannot settle out of order and restate a stale listing over a
+     * fresh one.
      *
      * The signal is the initiating caller's, and a joiner shares its fate - which is right here because every signal that can reach this read fires only when the
      * client as a whole is going away, so no joiner is ever cancelled by a lifecycle that was not also ending its own.
      */
-    const seedFromOfficial = singleFlight(async (signal?: AbortSignal): Promise<void> => {
+    const seedFromOfficial = singleFlight(async (signal?: AbortSignal): Promise<readonly AccessOfficialDoor[]> => {
 
-      // A client with no token has no official surface to read; its seed is the document pair.
+      // A client with no token has no official surface to read; its seed is the documents.
       if(official === null) {
 
-        return;
+        return [];
       }
 
       /* The doors read comes first and alone, because it is the probe that establishes the token works: a failure here is the failure connect reports, and nothing
-       * else is asked of a token that fails it. Where a topology exists it owns the records, and the listing contributes only the door facts it can establish, as a
-       * partial source over some doors.
+       * else is asked of a token that fails it. Where a topology exists it owns the records, and the listing contributes only the door facts it can establish for
+       * the doors the dashboard read did not state, as a partial source over some doors. A dashboard entry is the controller's own statement of its door, built as
+       * its reports are, so a listing read beside it never outranks it, and this branch runs only at connect, beside the documents that connect read.
        */
       const doors = await official.spaces.fetchAll({ ...((signal !== undefined) && { signal }) });
 
       if(hasCredentials) {
 
-        store.applyDoorStateFacts(doors.map(doorStateEntry));
+        store.applyDoorStateFacts(doors.filter((door) => !statedDoors.has(door.id)).map(doorStateEntry));
 
-        return;
+        return doors;
       }
 
       // With no topology the listings are the census: the doors just read, their door facts, and the devices - applied as one.
       const devices = inventoryRefused ? [] : await readOfficialDevices(official, signal);
 
       store.applyCensus({ devices, doorStates: doors.map(doorStateEntry), doors: doors.map(officialDoorRecord) }, { complete: true });
+
+      return doors;
     });
+
+    /* Read the lock rule of each door a token-only client's door listing binds to a hub, and apply what the reads establish as door facts. The listing carries no
+     * rule and such a client has no dashboard to read one from, so without this its doors would read no rule until each one reported. A door the listing binds to
+     * no hub is skipped, because the controller answers no rule read for it. A client with credentials reads the rule of every door a hub drives from the dashboard
+     * instead, and a client with no token has nothing to read, so each returns here at once.
+     *
+     * It runs at connect and on recovery, never on the refresh interval: a read per door every interval would cost more than the gap it closes, which is a timed
+     * rule whose end has passed standing until its door reports. Its callers never overlap - connect runs it before the connection monitor exists, and recovery
+     * attempts run one at a time - so it has no coalescing gate.
+     *
+     * The reads go one door at a time and stop at the first failure that is no verdict on the door it asked about but a sign the controller is limiting requests,
+     * not ready yet, failing or out of reach: a status the readiness reading names, any server error, the throttle window, a timeout or an unreachable controller.
+     * Each of those says the next read would meet the same answer, so the walk ends there and the doors not yet read are left with no rule established. A refusal,
+     * or an answer that is no rule, leaves that door alone without it. An abort is the caller ending the connect or the client going away, and propagates. One
+     * debug line says how many doors were read and how many were left without a rule.
+     */
+    const seedLockRules = async (doors: readonly AccessOfficialDoor[], signal?: AbortSignal): Promise<void> => {
+
+      if((official === null) || hasCredentials) {
+
+        return;
+      }
+
+      const bound = doors.filter((door) => door.is_bind_hub);
+      const entries: AccessDoorStateEntry[] = [];
+
+      for(const door of bound) {
+
+        try {
+
+          // Sequential by design: one read in flight at a time is what lets the first sign of a struggling controller end the walk before the next read goes out.
+
+          // eslint-disable-next-line no-await-in-loop
+          const entry = officialLockRuleEntry(door.id, await official.spaces.fetchLockRule(door.id, { ...((signal !== undefined) && { signal }) }));
+
+          if(entry !== undefined) {
+
+            entries.push(entry);
+          }
+        } catch(error) {
+
+          if(error instanceof AccessAbortedError) {
+
+            throw error;
+          }
+
+          const statusCode = statusErrorOf(error)?.statusCode;
+
+          if((error instanceof RecoverableError) || ((statusCode !== undefined) && ((readinessOfStatus(statusCode) !== null) || !controllerServing(statusCode)))) {
+
+            break;
+          }
+        }
+      }
+
+      store.applyDoorStateFacts(entries);
+      log.debug("Read the lock rules of the doors this token's door listing binds to a hub.", { absent: bound.length - entries.length, read: entries.length });
+    };
 
     // Stage 3: build the store. Its refresh failsafe starts with it, so from here on a failure has the store to tear down as well as the transports.
     const store = new StateStore({
@@ -677,17 +804,21 @@ export class AccessClient implements AsyncDisposable {
           channels.storeDispatch.publish({ host: opts.host, kind: event.kind } satisfies AccessStoreDispatchPayload);
         }
       },
-      /* The failsafe re-seeds each mode from what it seeded from in the first place - the document pair where there are credentials, the official listings where
+      /* The failsafe re-seeds each mode from what it seeded from in the first place - the documents where there are credentials, the official listings where
        * there are not - so the loop runs on the caller's own cadence in every mode rather than being switched off for one of them.
        */
-      refresh: (direct !== null) ? async (signal?: AbortSignal): Promise<void> => applyBootstrapDocuments(store, await fetchPair(direct.transport,
-        { ...((signal !== undefined) && { signal }) })) : seedFromOfficial,
+      refresh: (direct !== null) ? async (signal?: AbortSignal): Promise<void> => applyBootstrapDocuments(store, await fetchDocuments(direct.transport,
+        { ...((signal !== undefined) && { signal }) })) : async (signal?: AbortSignal): Promise<void> => {
+
+        await seedFromOfficial(signal);
+      },
       ...((opts.refreshIntervalMs !== undefined) && { refreshIntervalMs: opts.refreshIntervalMs })
     });
 
-    /* Stage 3b: seed the store, first from the document pair through the one method that owns the order the two documents are applied in, and then from the
-     * official listings, which is where a token is verified. Both seeds run under one teardown, because the failsafe is already running by the time either can
-     * fail, and a store left standing behind a rejected connect would keep re-fetching for a client that never existed.
+    /* Stage 3b: seed the store, first from the documents through the one method that owns the order they are applied in, then from the official listings, which
+     * is where a token is verified, and then, on a client holding only a token, from the lock rule of each listed door bound to a hub. Every seed runs under one
+     * teardown, because the failsafe is already running by the time any can fail, and a store left standing behind a rejected connect would keep re-fetching for a
+     * client that never existed.
      */
     try {
 
@@ -696,7 +827,7 @@ export class AccessClient implements AsyncDisposable {
         applyBootstrapDocuments(store, documents);
       }
 
-      await seedFromOfficial(opts.signal);
+      await seedLockRules(await seedFromOfficial(opts.signal), opts.signal);
     } catch(error) {
 
       /* This is fatal in some cases and not in others. The Identity Enterprise code on a client that also holds credentials is simply the news that this controller
@@ -737,7 +868,7 @@ export class AccessClient implements AsyncDisposable {
 
     // Stage 4: build the injected functions the connection monitor drives. The stream factory is the single construction path for the initial socket and every
     // relaunch, and its optional signal binds only to the initial connect. The reachability probe always dispatches as a recovery trial, and so does the credential
-    // leg's re-bootstrap; the token leg's re-reads the official listings as ordinary requests once the probe's success has closed the breaker.
+    // leg's re-bootstrap; the token leg's re-reads the official listings and the lock rules as ordinary requests once the probe's success has closed the breaker.
     const useOfficialChannel = transport === null;
     const eventStreamFactory = (signal?: AbortSignal): EventStream => new EventStream({
 
@@ -768,9 +899,10 @@ export class AccessClient implements AsyncDisposable {
      *
      * Which API each closure addresses is settled here, once, rather than re-decided on every call: what this client can reach does not change over its life, so a
      * per-call branch would be asking a question that was answered at connect. Each mode draws from one source, the same one its refresh failsafe draws from - the
-     * document pair where there are credentials, the official listings where there are not - and the official read is deliberately not re-run on a credential-path
-     * recovery, because the topology pair is what the failsafe and recovery share there while the door facts a token supplies are corrected by the stream that has
-     * just come back up.
+     * documents where there are credentials, the official listings where there are not, a token-only recovery reading the lock rule of each listed door bound to a
+     * hub beside them as its connect did - and the official read is deliberately not re-run on a credential-path recovery, because the documents, the dashboard's
+     * door states among them, are what the failsafe and recovery share there, while the door facts a token supplies are corrected by the stream that has just come
+     * back up.
      *
      * The verification probe is a transport-level act on both legs: one marked send against a single endpoint - the topology document where there are credentials,
      * the doors listing where there are not - whose only question is whether the controller answers. The mark is what carries it through an open breaker, so a
@@ -803,7 +935,7 @@ export class AccessClient implements AsyncDisposable {
 
       return {
 
-        reBootstrap: seedFromOfficial,
+        reBootstrap: async (signal?: AbortSignal): Promise<void> => seedLockRules(await seedFromOfficial(signal), signal),
         throttleSource: officialTransport,
         verify: async (signal?: AbortSignal): Promise<void> => {
 
@@ -818,7 +950,7 @@ export class AccessClient implements AsyncDisposable {
 
       reBootstrap: async (signal?: AbortSignal): Promise<void> => {
 
-        applyBootstrapDocuments(store, await fetchPair(direct.transport, { probe: true, ...((signal !== undefined) && { signal }) }));
+        applyBootstrapDocuments(store, await fetchDocuments(direct.transport, { probe: true, ...((signal !== undefined) && { signal }) }));
       },
       throttleSource: direct.transport,
       verify: async (signal?: AbortSignal): Promise<void> => {
@@ -956,8 +1088,8 @@ export class AccessClient implements AsyncDisposable {
     return selectController(this.#store.snapshot());
   }
 
-  /** The live state of every door, keyed by door identity: seeded at connect from what each mode's read establishes, corrected live by the stream. An entry is
-   * absent only where neither source had anything to say about that door.
+  /** The live state of every door, keyed by door identity: seeded at connect from what each mode's reads establish, corrected live by the stream. An entry is
+   * absent only where no source had anything to say about that door.
    */
   get doorStates(): ReadonlyMap<string, AccessDoorStateEntry> {
 

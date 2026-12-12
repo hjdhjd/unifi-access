@@ -1,6 +1,6 @@
 /* Copyright(C) 2019-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * events.ts: The typed-event taxonomy and the pure classifier that lifts a notification packet into it.
+ * events.ts: The typed-event taxonomy, the pure classifier that lifts a notification packet into it, and the door-state admission every whole statement passes.
  */
 
 /**
@@ -8,7 +8,9 @@
  *
  * This module performs no I/O, holds no state, and never throws. It owns what would otherwise be re-derived by every consumer: the `access.*` event-name vocabulary,
  * the members a notification of either dialect may write to the record it describes, and every dialect translation the library speaks - the controller's second
- * notification dialect rendered into the vocabulary the rest of the library uses, door state among them.
+ * notification dialect rendered into the vocabulary the rest of the library uses, door state among them. The door-state admission lives here too, and the
+ * dashboard read's door states pass through it as a notification carrier's do, because the controller builds them with one builder: one contract decides what
+ * counts as a statement of a door's condition, whichever surface delivered it.
  *
  * The dialect matters more than a rename would. A modern controller emits two independent notification namespaces: the original `access.data.*` names, whose payloads
  * name each field as the bootstrap document does and restate the whole record, and the newer `access.data.v2.*` names, whose payloads carry different field names
@@ -195,15 +197,15 @@ type NotifiedLocationPayload = Pick<DeepWirePartial<AccessLocationConfig>, Notif
  * - `locationChanged` - a door, floor, or building record changed, its payload admitted through the location declaration on the same terms.
  * - `doorStateChanged` - one or more doors reported their live lock, position, alarm, and emergency condition. Both newer-dialect carriers produce it, each carrying
  *   its own facet of the packet alongside the door state, so nothing the packet said is lost to the modeling.
- * - `bootstrapLoaded` - a freshly fetched topology document. Synthetic rather than a wire packet: the client dispatches it so that the reducer has one input union
- *   and one entry point rather than a separate bootstrap path.
+ * - `bootstrapLoaded` - a freshly fetched topology document, with the door states the dashboard read stated beside it where that read answered. Synthetic rather
+ *   than a wire packet: the client dispatches it so that the reducer has one input union and one entry point rather than a separate bootstrap path.
  * - `controllerChanged` - a freshly fetched controller-information document. Synthetic for the same reason as `bootstrapLoaded`, and dispatched from the same
  *   refresh: the controller document drifts on its own schedule from the topology document, so the two travel as separate events rather than one.
- * - `doorStateFactsApplied` - facts about doors read from a source that answers some of what a door-state report carries. Synthetic like the two above, and the
- *   third member of that family: the client dispatches it after reading the official API's door list, so that a partial set of facts reaches state through the same
- *   chokepoint a full report does.
- * - `censusApplied` - the official API's listings, projected into the records the state holds. Synthetic like the three above, and dispatched by a client whose
- *   only census of the controller's hardware and doors those listings are, so that its devices, doors, and door state all reach state in one step.
+ * - `doorStateFactsApplied` - facts about doors read from a source that answers some of what a door-state report carries. Synthetic like the document events
+ *   above: the client dispatches it after reading the official API's door list, so that a partial set of facts reaches state through the same chokepoint a full
+ *   report does.
+ * - `censusApplied` - the official API's listings, projected into the records the state holds. Synthetic like every member above it, and dispatched by a client
+ *   whose only census of the controller's hardware and doors those listings are, so that its devices, doors, and door state all reach state in one step.
  *
  * **Activity signals** describe something that happened rather than a change of condition, and the reducer returns state untouched for them:
  *
@@ -222,7 +224,12 @@ type NotifiedLocationPayload = Pick<DeepWirePartial<AccessLocationConfig>, Notif
  */
 export type AccessTypedEvent =
 
-  | { data: AccessBootstrapConfig; kind: "bootstrapLoaded" } |
+  /* The topology document and the door states the dashboard read stated beside it, travelling together so that a door's state lands in the dispatch that lands
+   * the door, exactly as the census lands its collections. Each entry replaces the held entry of a door the document carries, as a report does, because the
+   * controller builds it with the builder its notification carriers use; an entry naming a door the document does not carry is not admitted. `doorStates` is
+   * absent when no dashboard read answered, which leaves door state to the reports and the topology seed alone.
+   */
+  | { data: AccessBootstrapConfig; doorStates?: readonly AccessDoorStateEntry[]; kind: "bootstrapLoaded" } |
   { data: AccessControllerConfig; kind: "controllerChanged" } |
 
   /* Door facts from a source that answers less than a door-state report does, which is why this merges where the report replaces.
@@ -632,8 +639,8 @@ function isSparseRecord(value: unknown, rows: readonly (readonly [ string, (memb
 }
 
 /* The entry members whose own members are each optional, keyed by the member, with the rows their guards read: the emergency's sources, the physical input wired
- * to the hub and the controller-issued state, each a string, and the lock rule's members, the condition it holds the lock in and the rule's name, each a string,
- * and when it ends, a number. Keying the rows by the entry member is what lets the guards and the reading of a member arriving empty share one list of them.
+ * to the hub and the controller-issued state, each a string, and the lock rule's members, the door's own lock as the rule was read beside it and the rule's name,
+ * each a string, and when it ends, a number. Keying the rows by the entry member is what lets the guards and the reading of a member arriving empty share one list.
  */
 const SPARSE_ENTRY_ROWS = {
 
@@ -750,10 +757,19 @@ function isDoorStateEntry(value: unknown): value is AccessDoorStateEntry {
 // The entry members whose own members are each optional, so that one arriving empty names nothing it could report, read from the rows their guards read.
 const SPARSE_ENTRY_MEMBERS: ReadonlySet<string> = new Set(Object.keys(SPARSE_ENTRY_ROWS));
 
+/* The lock rule an admitted entry reads when its report names none: the empty rule type, which is how the official lock-rule read answers a door no rule holds. Every
+ * carrier this classifier admits door state from states its door's whole condition, built by the controller's one door-state builder, which includes the rule
+ * exactly while a rule or a live unlock schedule stands and leaves it out otherwise, so on such a report the omission is the controller saying no rule stands.
+ * Spelling that as a value is what lets a consumer tell a door no rule holds from one whose rule nothing has established, which an absent member keeps meaning.
+ * Frozen because every entry that reads it holds this one object.
+ */
+const NO_LOCK_RULE: AccessDoorStateRemainUnlock = Object.freeze({ "type": "" });
+
 /* Whether a door-state member is one the wire carries without stating anything. On this wire null means not carried rather than cleared - the device translation
  * copies it through for the merge to read the same way - so a member sent as null is the hardware not reporting it. An emergency or a lock rule arriving empty
  * reads the same way: the controller leaves out each of its members it holds no value for while it still sends the member itself, so `"emergency": {}` is an
- * emergency nobody reported rather than one in force, and an empty lock rule names no rule.
+ * emergency nobody reported rather than one in force. A lock rule is the only member whose absence from an admitted report the library spells as a value, so a
+ * null or an empty one leaves the entry here and the report reads no rule, exactly as one omitting the member does.
  */
 function isUncarried(name: string, member: unknown): boolean {
 
@@ -772,9 +788,30 @@ function withoutUncarriedMembers(record: Record<string, unknown>): Record<string
     record;
 }
 
-/* Admit the entries of a device carrier's door-state array, or null when this packet is not one. Admission is per-entry: a mixed array contributes the entries that
- * pass and drops the rest, because a dropped entry's own door self-corrects on its next clean report while the entries beside it describe different doors entirely
- * and are not implicated. An array that contributes nothing - empty, or wholly unreadable - is reported as null so the caller falls through.
+/* Admit one candidate as the entry it states, or null when it states none, and give an admitted entry naming no lock rule the no-rule value. The value is supplied
+ * only after the admission contract has passed, because an entry naming only its door states nothing, and filling it first would turn that payload into a report
+ * that erases what the door last said. A candidate this classifier already copied from the record as delivered takes the value in that copy, and only a candidate
+ * that is the delivered record itself is copied to take it, so the fill adds no copy to one the carrier's reading already made.
+ */
+function admitStatement(candidate: Record<string, unknown>, delivered: Record<string, unknown>): Nullable<AccessDoorStateEntry> {
+
+  if(!isDoorStateEntry(candidate)) {
+
+    return null;
+  }
+
+  if(candidate.remain_unlock !== undefined) {
+
+    return candidate;
+  }
+
+  return Object.is(candidate, delivered) ? { ...candidate, "remain_unlock": NO_LOCK_RULE } : Object.assign(candidate, { "remain_unlock": NO_LOCK_RULE });
+}
+
+/* Admit the entries of a door-state array - a device carrier's, or one device's on the dashboard read - or null when the value is not one. Admission is
+ * per-entry: a mixed array contributes the entries that pass and drops the rest, because a dropped entry's own door self-corrects on its next clean report while
+ * the entries beside it describe different doors entirely and are not implicated. An array that contributes nothing - empty, or wholly unreadable - is reported
+ * as null so the caller falls through.
  */
 function admitEntries(value: unknown): Nullable<readonly [AccessDoorStateEntry, ...AccessDoorStateEntry[]]> {
 
@@ -793,11 +830,11 @@ function admitEntries(value: unknown): Nullable<readonly [AccessDoorStateEntry, 
       continue;
     }
 
-    const candidate = withoutUncarriedMembers(entry);
+    const statement = admitStatement(withoutUncarriedMembers(entry), entry);
 
-    if(isDoorStateEntry(candidate)) {
+    if(statement !== null) {
 
-      admitted.push(candidate);
+      admitted.push(statement);
     }
   }
 
@@ -814,9 +851,49 @@ function admitEntry(value: unknown, locationId: string): Nullable<AccessDoorStat
     return null;
   }
 
-  const candidate = { ...withoutUncarriedMembers(value), "location_id": locationId };
+  return admitStatement({ ...withoutUncarriedMembers(value), "location_id": locationId }, value);
+}
 
-  return isDoorStateEntry(candidate) ? candidate : null;
+/**
+ * Read the door states the controller's dashboard read states, from the payload its result envelope carried: each location's devices, each device's
+ * `location_states`, admitted entry by entry through the contract a notification carrier's entries pass. The controller builds those entries with the builder its
+ * notification carriers use, so each is a whole statement of its door's condition, its lock rule included, and reads exactly as a report would.
+ *
+ * The read is total over what the controller sends. A location or a device that is not in the expected shape contributes nothing while the rest are read, and a
+ * payload naming no locations reads as no door states at all. A door named more than once is stated by the last device to name it, as repeated reports of one
+ * door in one packet would be, and appears once, so a read that changed nothing restates nothing.
+ *
+ * @param data - The dashboard read's payload, as its result envelope carried it.
+ *
+ * @returns Each door's admitted state, one entry per door.
+ *
+ * @category Events
+ */
+export function dashboardDoorStates(data: unknown): readonly AccessDoorStateEntry[] {
+
+  const byDoor = new Map<string, AccessDoorStateEntry>();
+
+  for(const location of arrayMember(data, "locations")) {
+
+    for(const device of arrayMember(location, "devices")) {
+
+      for(const entry of admitEntries(isPlainObject(device) ? device["location_states"] : undefined) ?? []) {
+
+        byDoor.set(entry.location_id, entry);
+      }
+    }
+  }
+
+  return [...byDoor.values()];
+}
+
+// The array a record carries under one member, or an empty one when the value is no record or the member is no array, so a reader walking nested collections skips
+// a level that is not in its shape rather than failing on it.
+function arrayMember(value: unknown, member: string): readonly unknown[] {
+
+  const collection = isPlainObject(value) ? value[member] : undefined;
+
+  return Array.isArray(collection) ? collection : [];
 }
 
 // Whether an array has at least one member, expressed so the non-empty array type the door-state event declares is reached by a check rather than by assertion.

@@ -3,7 +3,7 @@
  * client-modes-token-lifecycle.test.ts: Tests for the lifecycle signals a token-only client raises and for the census it re-seeds from when its connection
  * recovers.
  */
-import { DOORS_PATH, HOST, connectCapturing, doorsBody, interceptOfficialPass, mockController, officialDoor } from "./client-modes.helpers.ts";
+import { DOORS_PATH, HOST, connectCapturing, doorsBody, interceptOfficialPass, lockRuleBody, mockController, officialDoor } from "./client-modes.helpers.ts";
 import { DOOR_HUB, DOOR_MINI } from "../protocol/capture.helpers.ts";
 import { capturingLog, present, settleUntil, silentLog } from "homebridge-plugin-utils/testing";
 import { describe, test } from "node:test";
@@ -237,6 +237,29 @@ describe("a token-only client's recovery re-seed", () => {
     assert.equal(entry?.dps, "open", "the read's own members are updated");
     assert.equal(entry.lock, "unlocked");
     assert.equal(entry.dps_connected, true, "and the member it never answers survives");
+  });
+
+  test("re-reads each bound door's lock rule after the listings, as connect did", async () => {
+
+    // Connect reads the door held under a rule; the recovery's probe, its listings and its rule read then find the rule ended.
+    const { agent, official } = mockController();
+    const doors = doorsBody([officialDoor({ id: DOOR_MINI, position: "close" })]);
+
+    interceptOfficialPass(official, { doors, rules: { [DOOR_MINI]: lockRuleBody({ "ended_time": 3680199856, "type": "keep_lock" }) } });
+
+    const captured = await connectCapturing(agent, { token: "t0ken" });
+
+    await using client = captured.client;
+
+    assert.equal(client.doorStates.get(DOOR_MINI)?.remain_unlock?.type, "keep_lock");
+
+    official.intercept({ method: "GET", path: DOORS_PATH }).reply(200, doors);
+    interceptOfficialPass(official, { doors });
+    captured.ws.emitError(new Error("socket dropped"));
+
+    await settleUntil(() => (client.connection.state === "healthy") && (client.doorStates.get(DOOR_MINI)?.remain_unlock?.type === ""),
+      { description: "the recovery to re-read the door's rule" });
+    agent.assertNoPendingInterceptors();
   });
 
   test("removes a door an enumerating read no longer names, and keeps every entry when the read names none", async () => {

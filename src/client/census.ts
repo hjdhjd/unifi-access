@@ -1,6 +1,6 @@
 /* Copyright(C) 2019-2026, HJD (https://github.com/hjdhjd). All rights reserved.
  *
- * census.ts: The official API's listings projected into the records and facts the state holds.
+ * census.ts: The official API's listings and lock-rule reads projected into the records and facts the state holds.
  */
 
 /**
@@ -21,6 +21,7 @@ import { officialDoorPosition, officialLockState } from "../protocol/door-state.
 import type { AccessOfficialDevice } from "../official/devices.ts";
 import type { AccessOfficialDoor } from "../official/spaces.ts";
 import { carriesCapabilities } from "../protocol/reducer.ts";
+import { isPlainObject } from "../protocol/plain-object.ts";
 
 /* The projected records are built as closed literals - the core members plus exactly what the projection derives - and only then widened to the stored record type.
  * The stored types carry the wire interfaces' index signature, under which TypeScript stops checking an object literal for unknown members, so a typo in a member
@@ -128,4 +129,40 @@ export function doorStateEntry(door: AccessOfficialDoor): AccessDoorStateEntry {
   const lock = officialLockState(door.door_lock_relay_status);
 
   return { "location_id": door.id, ...((position !== undefined) && { "dps": position }), ...((lock !== undefined) && { "lock": lock }) };
+}
+
+/**
+ * Project one door's lock rule, as the official API's lock-rule read answers it, into the door-state fact it establishes.
+ *
+ * The read names the rule `{ type, ended_time }` where a door-state report names it `remain_unlock: { type, until }`, and the controller computes each from one
+ * reading of the door's rule, so the projection is a renaming. `type` is carried as read, the empty string included, which is the read's own spelling of a door no
+ * rule holds and the value a report leaving its rule out is admitted with. `until` is carried from `ended_time` only above zero, because the read answers an idle
+ * door's end as zero where a report leaves it out. The read carries no `state`, so the fact carries none, and a fact replaces the rule a door holds whole: on a
+ * token client's recovery the read replaces a rule a report gave a `state` with one carrying none, until the door's next report restores it.
+ *
+ * The answer is checked rather than trusted, because the facade hands it back as the controller sent it: one whose `type` is not a string or whose `ended_time` is
+ * not a number is no rule, and projects to nothing.
+ *
+ * @param doorId - The door the rule was read for.
+ * @param rule   - The lock-rule read's answer, as the facade returned it.
+ *
+ * @returns The door's lock rule as a door-state fact, or `undefined` for an answer that is no rule.
+ *
+ * @category Client
+ */
+export function officialLockRuleEntry(doorId: string, rule: unknown): AccessDoorStateEntry | undefined {
+
+  if(!isPlainObject(rule)) {
+
+    return undefined;
+  }
+
+  const { "ended_time": ended, type } = rule;
+
+  if((typeof type !== "string") || (typeof ended !== "number")) {
+
+    return undefined;
+  }
+
+  return { "location_id": doorId, "remain_unlock": { type, ...((ended > 0) && { "until": ended }) } };
 }

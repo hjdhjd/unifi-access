@@ -9,7 +9,7 @@
 Construction options for [StateStore](StateStore.md).
 
 - `refresh` is the callback the failsafe invokes to re-seed the store from whatever the composition root seeded it from. It reads what its mode can reach and
-  applies it through the store's own methods, exactly as the composition root's recovery closure does, so the order a document pair is applied in stays owned by
+  applies it through the store's own methods, exactly as the composition root's recovery closure does, so the order the documents are applied in stays owned by
   the store's own `applyRefreshDocuments` and the loop assumes nothing about what a refresh is. A composition root wires it to a transport request and a test
   wires a fake. Injecting a function rather than a transport is what keeps the store at the data layer and deterministically testable. Omitting it says there is
   no source to re-seed from: the failsafe then does not exist rather than existing with nothing to call. It receives the loop's own lifetime signal, so a read

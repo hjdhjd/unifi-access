@@ -10,6 +10,7 @@
 type AccessTypedEvent = 
   | {
   data: AccessBootstrapConfig;
+  doorStates?: readonly AccessDoorStateEntry[];
   kind: "bootstrapLoaded";
 }
   | {
@@ -102,15 +103,15 @@ The discriminated union of every notification the library models, produced by th
 - `locationChanged` - a door, floor, or building record changed, its payload admitted through the location declaration on the same terms.
 - `doorStateChanged` - one or more doors reported their live lock, position, alarm, and emergency condition. Both newer-dialect carriers produce it, each carrying
   its own facet of the packet alongside the door state, so nothing the packet said is lost to the modeling.
-- `bootstrapLoaded` - a freshly fetched topology document. Synthetic rather than a wire packet: the client dispatches it so that the reducer has one input union
-  and one entry point rather than a separate bootstrap path.
+- `bootstrapLoaded` - a freshly fetched topology document, with the door states the dashboard read stated beside it where that read answered. Synthetic rather
+  than a wire packet: the client dispatches it so that the reducer has one input union and one entry point rather than a separate bootstrap path.
 - `controllerChanged` - a freshly fetched controller-information document. Synthetic for the same reason as `bootstrapLoaded`, and dispatched from the same
   refresh: the controller document drifts on its own schedule from the topology document, so the two travel as separate events rather than one.
-- `doorStateFactsApplied` - facts about doors read from a source that answers some of what a door-state report carries. Synthetic like the two above, and the
-  third member of that family: the client dispatches it after reading the official API's door list, so that a partial set of facts reaches state through the same
-  chokepoint a full report does.
-- `censusApplied` - the official API's listings, projected into the records the state holds. Synthetic like the three above, and dispatched by a client whose
-  only census of the controller's hardware and doors those listings are, so that its devices, doors, and door state all reach state in one step.
+- `doorStateFactsApplied` - facts about doors read from a source that answers some of what a door-state report carries. Synthetic like the document events
+  above: the client dispatches it after reading the official API's door list, so that a partial set of facts reaches state through the same chokepoint a full
+  report does.
+- `censusApplied` - the official API's listings, projected into the records the state holds. Synthetic like every member above it, and dispatched by a client
+  whose only census of the controller's hardware and doors those listings are, so that its devices, doors, and door state all reach state in one step.
 
 **Activity signals** describe something that happened rather than a change of condition, and the reducer returns state untouched for them:
 

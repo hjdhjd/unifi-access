@@ -687,6 +687,26 @@ describe("the watch state command", () => {
     assert.match(output[1] ?? "", /^ {2}2F - Loading Bay +no established state$/);
   });
 
+  test("a door's row names the rule that holds it, says no rule for the empty type, and stays silent where no rule is established", async () => {
+
+    // The readings a door can carry: a rule standing, the controller saying none stands, and no rule established at all, which is the first door's.
+    const rules = new Map<string, AccessDoorStateEntry>([
+      [ "door-1", { "dps": "close", "location_id": "door-1", "lock": "locked" } ],
+      [ "door-2", { "location_id": "door-2", "lock": "locked", "remain_unlock": { "state": "locked", "type": "keep_lock", "until": 3680199856 } } ],
+      [ "door-3", { "location_id": "door-3", "remain_unlock": { "type": "" } } ]
+    ]);
+    const { calls, client } = makeFakeClient({ doorStates: rules, snapshot: { doors } });
+    const { ctx, lines } = makeCommandContext({ calls, client });
+
+    await watchState.run(ctx);
+
+    const output = rendered(lines);
+
+    assert.match(output[0] ?? "", /^ {2}1F - Loading Dock +position close, lock locked$/);
+    assert.match(output[1] ?? "", /^ {2}2F - Loading Bay +lock locked, rule keep_lock$/);
+    assert.match(output[2] ?? "", /^ {2}door-3 +no rule$/);
+  });
+
   test("an empty state map renders the one-line notice", async () => {
 
     const { calls, client } = makeFakeClient({ doorStates: new Map<string, AccessDoorStateEntry>(), snapshot: { doors } });

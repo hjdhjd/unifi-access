@@ -3,8 +3,9 @@
  * client-modes-dual.test.ts: Tests for what a client holding both credentials and a token can reach - which endpoints each half touches, which surface answers a
  * given read, and what it tears down.
  */
-import { CONTROLLER_PATH, DEVICES_PATH, DOORS_PATH, TOPOLOGY_PATH, connectCapturing, connectCapturingWithDispatch, controllerBody, countDoorReads, devicesBody,
-  doorsBody, identityEnterpriseBody, interceptCredentialPass, mockController, officialDoor, topologyBody } from "./client-modes.helpers.ts";
+import { CONTROLLER_PATH, DEVICES_PATH, DOORS_PATH, TOPOLOGY_PATH, connectCapturing, connectCapturingWithDispatch, controllerBody, countDoorReads,
+  dashboardLocation, devicesBody, doorsBody, identityEnterpriseBody, interceptCredentialPass, mockController, officialDoor,
+  topologyBody } from "./client-modes.helpers.ts";
 import { DOOR_HUB, DOOR_MINI, UAH_ID } from "../protocol/capture.helpers.ts";
 import type { Interceptable, MockAgent } from "undici";
 import { capturingLog, loggedAt, present } from "homebridge-plugin-utils/testing";
@@ -20,11 +21,11 @@ const TOKEN_REFUSED = "The UniFi Access controller refused the configured API to
 
 describe("a dual-mode client", () => {
 
-  test("seeds from both sources, with the official read winning where the two disagree", async () => {
+  test("seeds a door the dashboard did not state from both sources, with the official read winning where the two disagree", async () => {
 
-    /* The authority rule, tested on both members the two seeds can both supply. The official value is the controller's own semantic verdict where the topology
-     * derivation is this library's reading of raw hardware flags, so the official one wins - and the lock row deliberately routes the official spelling through the
-     * translation on its way into the conflict.
+    /* The authority rule over a door the dashboard read left unnamed, which the shared pass's default read leaves every door, tested on both members the two seeds
+     * can both supply. The official value is the controller's own semantic verdict where the topology derivation is this library's reading of raw hardware flags,
+     * so the official one wins - and the lock row deliberately routes the official spelling through the translation on its way into the conflict.
      */
     const { agent, official, pool } = mockController();
 
@@ -55,6 +56,32 @@ describe("a dual-mode client", () => {
     // Every door from the topology, and a partial read that named one of them. A dual-mode merge never carries the enumeration marker, so nothing is dropped.
     assert.equal(client.doorStates.size, 3);
     assert.deepEqual(client.doorStates.get(DOOR_MINI), { "dps": "none", "dps_connected": false, "location_id": DOOR_MINI, "lock": "locked" });
+  });
+
+  test("leaves a door the dashboard stated as the dashboard stated it, the official facts landing only on the doors it did not", async () => {
+
+    /* The dashboard's entry is the controller's own statement of its door, built as its reports are, so the listing read beside it at connect never outranks it:
+     * the official read here disagrees about the door the dashboard stated and about one it did not, and lands on the second alone. The door-state dispatches stay
+     * the bootstrap and the official merge.
+     */
+    const { agent, official, pool } = mockController();
+    const statedEntry = { "dps": "close", "dps_connected": true, "emergency": { "hardware": "none", "software": "none" }, "is_unavailable": false,
+      "location_id": DOOR_HUB, "lock": "locked", "remain_unlock": { "state": "locked", "type": "keep_lock", "until": 3680199856 },
+      "unlock_suspend": { "status": "end", "unlock_type": "" } };
+
+    interceptCredentialPass(pool, { dashboard: [dashboardLocation(DOOR_HUB, [statedEntry])] });
+    official.intercept({ method: "GET", path: DOORS_PATH }).reply(200, doorsBody([ officialDoor({ id: DOOR_HUB, lock: "unlock", position: "open" }),
+      officialDoor({ id: DOOR_MINI, lock: "unlock", position: "open" }) ]));
+
+    const kinds: string[] = [];
+    const captured = await connectCapturingWithDispatch(agent, { password: "p", token: "t0ken", username: "u" }, kinds);
+
+    await using client = captured.client;
+
+    assert.deepEqual(client.doorStates.get(DOOR_HUB), statedEntry, "the stated door keeps the dashboard's entry whole");
+    assert.deepEqual(client.doorStates.get(DOOR_MINI), { "dps": "open", "dps_connected": false, "location_id": DOOR_MINI, "lock": "unlocked" },
+      "and the door it did not state takes the official facts over its topology seed");
+    assert.deepEqual(kinds.filter((kind) => (kind === "bootstrapLoaded") || (kind === "doorStateFactsApplied")), [ "bootstrapLoaded", "doorStateFactsApplied" ]);
   });
 
   test("dispatches into door state exactly twice, once per seed", async () => {

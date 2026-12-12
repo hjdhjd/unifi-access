@@ -149,12 +149,12 @@ export function createInitialState(): AccessState {
 /**
  * Advance the state by one typed event. Pure: returns a new state when the event changes something, or the *same reference* when it does not.
  *
- * State transitions advance the model: `bootstrapLoaded` reconciles against a freshly fetched topology, `censusApplied` folds the official API's listings into the
- * devices, the doors, and their state together, `controllerChanged` stores a freshly fetched controller document, `deviceChanged` merges a partial into a device,
- * `deviceRemoved` deletes one, `locationChanged` merges a partial into whichever location record it names, `doorStateChanged` folds the doors a packet reported while
- * merging that packet's own carrier facet, and `doorStateFactsApplied` folds facts about doors from a source that answers only part of a report. Activity signals -
- * `doorbellRing`, `doorbellCancel`, `tamperAlert`, and `unlock` - are occurrences rather than conditions, so they reach consumers through the event rails and the reducer
- * returns the state unchanged for them.
+ * State transitions advance the model: `bootstrapLoaded` reconciles against a freshly fetched topology and the door states the dashboard read stated beside it,
+ * `censusApplied` folds the official API's listings into the devices, the doors, and their state together, `controllerChanged` stores a freshly fetched controller
+ * document, `deviceChanged` merges a partial into a device, `deviceRemoved` deletes one, `locationChanged` merges a partial into whichever location record it names,
+ * `doorStateChanged` folds the doors a packet reported while merging that packet's own carrier facet, and `doorStateFactsApplied` folds facts about doors from a
+ * source that answers only part of a report. Activity signals - `doorbellRing`, `doorbellCancel`, `tamperAlert`, and `unlock` - are occurrences rather than
+ * conditions, so they reach consumers through the event rails and the reducer returns the state unchanged for them.
  *
  * @param state - The current state.
  * @param event - The typed event to apply.
@@ -174,7 +174,7 @@ export function reduce(state: AccessState, event: AccessTypedEvent): AccessState
 
     case "bootstrapLoaded":
 
-      return applyBootstrap(state, event.data);
+      return applyBootstrap(state, event.data, event.doorStates);
 
     case "censusApplied":
 
@@ -229,20 +229,27 @@ export function reduce(state: AccessState, event: AccessTypedEvent): AccessState
  * change; one that differs takes the new reference; and one absent from the document is dropped. A map with no net change keeps its own reference, and a document
  * that drifted nowhere returns the state object itself.
  *
+ * The door states the dashboard read stated beside the document land in the same step. Each replaces the held entry of a door the document carries, through the
+ * loop a door-state report takes, because the controller builds those entries with the builder its notification carriers use; then the doors the document no
+ * longer carries are pruned, and the topology seed fills the doors no entry names. An entry naming a door the document does not carry is never admitted, so it
+ * cannot land on one pass for the prune to take away again, and a read that restated every door unchanged leaves the door states untouched by reference.
+ *
  * The document is authoritative where it disagrees. On any per-record difference the fetched record replaces the stored one wholesale rather than being merged into
  * it, which means a field a live notification advanced after the document was fetched but before it was applied reverts to the document's value until the next
- * notification or refresh advances it again. That is eventual consistency by design: the alternative, merging a snapshot into live state, would make the result
- * depend on arrival order and could never converge. At connect the client applies the document before it attaches the event stream, so the seed has no window;
- * every later refresh, the failsafe's and the recovery re-bootstrap's alike, applies with the stream live and accepts the window.
+ * notification or refresh advances it again, and a door that reported while the dashboard read was in flight reads that read's older entry until it reports again
+ * or the next refresh restates it. That is eventual consistency by design: the alternative, merging a snapshot into live state, would make the result depend on
+ * arrival order and could never converge. At connect the client applies the documents before it attaches the event stream, so the seed has no window; every later
+ * refresh applies with the stream live and accepts the window, while a recovery re-bootstrap applies before the stream it recovers is relaunched.
  *
  * @param state     - The current state.
  * @param bootstrap - The freshly fetched topology document.
+ * @param stated    - The door states the dashboard read stated, or none where no read answered.
  *
  * @returns The reconciled state, identical by reference to `state` when nothing drifted.
  *
  * @category Reducer
  */
-export function applyBootstrap(state: AccessState, bootstrap: AccessBootstrapConfig): AccessState {
+export function applyBootstrap(state: AccessState, bootstrap: AccessBootstrapConfig, stated: readonly AccessDoorStateEntry[] = []): AccessState {
 
   const nextDevices: AccessDeviceConfig[] = [];
   const nextDoors: AccessStateDoor[] = [];
@@ -275,7 +282,8 @@ export function applyBootstrap(state: AccessState, bootstrap: AccessBootstrapCon
   const doors = reconcileMap(state.doors, nextDoors);
   const nextRoot = ((state.root !== null) && isDeepStrictEqual(state.root, storedRoot)) ? state.root : storedRoot;
   const reconciledFloors = reconcileMap(state.floors, nextFloors);
-  const doorStates = seedDoorStates(pruneAbsent(state.doorStates, doors), doors, nextDevices);
+  const replaced = replaceEntries(state.doorStates, stated.filter((entry) => doors.has(entry.location_id)));
+  const doorStates = seedDoorStates(pruneAbsent(replaced, doors), doors, nextDevices);
 
   // Whole-state reference reuse. When every collection and the root each kept their prior reference, nothing drifted anywhere, so we hand back the state object
   // itself and a consumer comparing states by identity sees the refresh as the no-op it was.
@@ -339,33 +347,47 @@ function applyDeviceChange(state: AccessState, id: string, payload: Record<strin
  * The facet takes the exact path its standalone kind takes, so there is one merge implementation per collection reached by two event kinds rather than two that can
  * drift. The door state and the facet are independent: either can change while the other does not, and the state reference advances when either did.
  *
- * THE LIFECYCLE, in full, because this collection is fed from more than one kind of source. An entry is born from a door-state event, from the connect-time seed
- * {@link applyBootstrap} derives from the serving hardware's own flags, or from the facts an official read supplies. The two seeds are subordinate to the wire in
- * different ways - the topology seed fills only doors that have never reported at all, and the official merge writes member by member over whatever is held - so neither
- * can overwrite a live reading with an interpretation. An entry updates on later door-state events naming its door.
+ * THE LIFECYCLE, in full, because this collection is fed from more than one kind of source. An entry is born from a door-state event, from the dashboard read a
+ * bootstrap carries, from the seed {@link applyBootstrap} derives from the serving hardware's own flags, or from the facts an official read supplies. The dashboard's
+ * entries replace exactly as a report does, because the controller builds them with the builder its notification carriers use. The other two seeds are subordinate
+ * to the wire in different ways - the topology seed fills only doors no entry names, and the official merge writes member by member over whatever is held - so
+ * neither can overwrite a live reading with an interpretation. An entry updates on later door-state events naming its door, and on every bootstrap whose dashboard
+ * read names it.
  *
  * It dies when a census of the controller's doors no longer names it: a fresh topology document, or an official read that enumerated every door it knows of. Neither a
  * device removal nor a partial official read removes anything - losing the hub that reported a door is not the door leaving the controller, and a source that spoke about
  * some doors has said nothing about the others.
  *
- * A reconnect therefore retains whatever each surviving door last reported. That is eventual consistency with a partial reconciliation source: the topology document
- * carries the hardware flags the seed reads but no door state of its own, so a door that has reported once is restated by nothing until it reports again.
- * `dps_connected` and `is_unavailable` are the wire's own statements about whether an entry means anything, each checked at admission where a report carries it
- * and absent where it did not, and both readable by a consumer that wants to know how much to trust a reading.
+ * Between reports, what restates a door depends on what the client reads. Where the dashboard read answers, every refresh and every recovery restates each door it
+ * names, so a reading that went stale while the stream was down is corrected by the next of them. Where it does not, and on a client holding no credentials, a
+ * reconnect retains whatever each surviving door last reported: the topology document carries the hardware flags the seed reads but no door state of its own, and
+ * the official reads answer a door's lock, its position and, at connect and on recovery, its lock rule, so a door's other members are restated by nothing until it
+ * reports again. `dps_connected` and `is_unavailable` are the wire's own statements about whether an entry means anything, each checked at admission where a report
+ * carries it and absent where it did not, and both readable by a consumer that wants to know how much to trust a reading.
  */
 function applyDoorStateChange(state: AccessState, event: Extract<AccessTypedEvent, { kind: "doorStateChanged" }>): AccessState {
 
-  let doorStates = state.doorStates;
-
-  for(const entry of event.states) {
-
-    doorStates = upsertEntry(doorStates, entry.location_id, entry);
-  }
-
+  const doorStates = replaceEntries(state.doorStates, event.states);
   const next = (event.device !== undefined) ? applyDeviceChange(state, event.device.id, event.device.payload) :
     applyLocationChange(state, event.location.id, event.location.payload);
 
   return Object.is(doorStates, state.doorStates) ? next : { ...next, doorStates };
+}
+
+/* Replace the held entry of each door a whole statement of its condition names, the shared fold of a door-state report and of the dashboard read a bootstrap
+ * carries. Each entry is placed whole rather than merged, so a member the statement omits has cleared; an entry equal by value to the one held keeps the held
+ * reference, and a door named twice is stated by the later entry.
+ */
+function replaceEntries(doorStates: ReadonlyMap<string, AccessDoorStateEntry>, entries: readonly AccessDoorStateEntry[]): ReadonlyMap<string, AccessDoorStateEntry> {
+
+  let next = doorStates;
+
+  for(const entry of entries) {
+
+    next = upsertEntry(next, entry.location_id, entry);
+  }
+
+  return next;
 }
 
 /* Fold a source that answers only part of what a record can carry onto one collection: supplied members win, held members survive, a record the collection does not hold

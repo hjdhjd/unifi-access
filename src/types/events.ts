@@ -130,7 +130,9 @@ export interface AccessEventTamperAlertInterface {
 
 /**
  * A description of one door's live state, as the controller reports it on its newer notification dialect. Verified against live captures: a door hub sends an array of
- * these under `location_states` on a device update, and a door location sends the identical shape as its `state` member on a location update.
+ * these under `location_states` on a device update, and a door location sends the identical shape as its `state` member on a location update. The controller's
+ * dashboard read answers each device's doors in the same shape, built by the same builder, which is how a client holding credentials states every door a hub
+ * drives at connect.
  *
  * `lock` and `dps` are the two members a consumer reads first. `lock` reports the lock's own condition, observed as `locked` and `unlocked`. `dps` reports the door
  * position sensor, observed as `close`, `open`, and `none` - the last on a door whose sensor is not wired, which is also what `dps_connected` reports as `false`.
@@ -141,23 +143,27 @@ export interface AccessEventTamperAlertInterface {
  * the same door carries them on a later report when the condition arises. A carrier's report states its door's whole condition, so on a report an absent alarm or
  * suspension means the condition has cleared.
  *
- * `remain_unlock` is the lock rule the door reports itself held by, captured on the location carrier of UniFi Access 4.3.24 beside the door's own lock and position.
+ * `remain_unlock` is the lock rule the door reports itself held by, which each carrier and the dashboard read deliver beside the door's own lock and position. Each
+ * is built by the controller's one door-state builder, which includes the rule exactly while a rule or a live unlock schedule stands and leaves it out otherwise,
+ * so the library admits an entry naming no rule with the empty `type`: its spelling of the controller's omission on a whole statement, and the spelling the
+ * official lock-rule read answers an idle door with. That reading rests on the builder of UniFi Access 4.3.24 and later. An absent `remain_unlock` therefore
+ * means "not established" on every entry, a report's included, while every other member keeps the meaning the paragraphs here give it.
  *
  * The gate members and the schedule members are declared from the controller's own type definitions rather than from a capture, and no capture in hand carries
  * any of them, so each is typed as those definitions marshal it and no value of any is known. `hub_gate_door_mode` is a gate's operating mode and
  * `manually_action_button_number` its button count, both absent on hardware that is no gate: the controller's own web interface reads a door as a gate when its mode
  * is set to anything but `none`. {@link AccessGateSetup} states what each mode and button count means, and {@link gateSetup} reads them from the gate port's own
- * configuration, which the topology and an original-dialect device update carry where an entry seeded at connect carries neither member. `operators` describes the
- * operators a gate drives, and `unlock_schedule` and `enable` are the definitions' schedule string and enable flag. Which buttons a consumer offers for a gate is
- * policy this library holds no opinion about, so these members are published as the controller reports them.
+ * configuration, which the topology and an original-dialect device update carry where an entry seeded from the topology or the official API carries neither
+ * member. `operators` describes the operators a gate drives, and `unlock_schedule` and `enable` are the definitions' schedule string and enable flag. Which buttons
+ * a consumer offers for a gate is policy this library holds no opinion about, so these members are published as the controller reports them.
  *
  * Every member but the door's own identity is optional, which describes what an entry's source established rather than a sparse wire. A door hub reports the whole
  * record on every notification, so an entry born from one of its reports carries them all, while hardware this library holds no capture of may report fewer members and
- * its entries carry what it sent. An entry can also be seeded at connect from what a controller's other surfaces answer about a door, and those surfaces answer less:
- * hardware flags establish position only where a sensor is wired, and the official API knows nothing about wiring at all. Requiring a member would force such an entry
- * to invent a value for something nothing asked, so an entry states what its source established and stays silent on the rest. On a seeded or fact entry a consumer
- * therefore reads an absent member as "not established", distinct from a `dps` of `none` or an `is_unavailable` of `false`, which are the controller positively
- * reporting a condition.
+ * its entries carry what it sent. The dashboard read's entries are read exactly as reports are. An entry can also be seeded at connect from what a controller's other
+ * surfaces answer about a door, and those surfaces answer less: hardware flags establish position only where a sensor is wired, and the official API knows nothing
+ * about wiring at all. Requiring a member would force such an entry to invent a value for something nothing asked, so an entry states what its source established
+ * and stays silent on the rest. On a seeded or fact entry a consumer therefore reads an absent member as "not established", distinct from a `dps` of `none` or an
+ * `is_unavailable` of `false`, which are the controller positively reporting a condition.
  */
 export interface AccessDoorStateEntryInterface {
 
@@ -214,9 +220,12 @@ export interface AccessDoorStateEmergencyInterface {
 }
 
 /**
- * A description of the lock rule a door reports itself held by: `state` is the lock condition the rule holds the door in, `type` is the rule's name in the lock-rule
- * vocabulary, and `until` is when the rule ends, in epoch seconds. Every member is optional, because the capture in hand establishes the shape and none shows which
- * members the controller leaves out when it has nothing to report.
+ * A description of the lock rule a door reports itself held by. `type` is the rule's name in the lock-rule vocabulary: a temporary rule such as `keep_lock` or
+ * `custom`, or `schedule` and `lock_early` where an unlock schedule, or the early end of one, governs the door, and the empty string where no rule stands, which is
+ * the library's spelling of a report naming none. `until` is when the rule ends, in epoch seconds. `state` is the door's own lock as the controller derived it from
+ * the hardware when it read the rule, not the condition the rule holds the door in: a door held under `keep_lock` reads `locked` because its relay is off.
+ *
+ * Every member is optional, because the controller leaves out each one it holds no value for, and the no-rule value carries `type` alone.
  */
 export interface AccessDoorStateRemainUnlockInterface {
 

@@ -247,8 +247,8 @@ const doctorHandler: CommandHandler = async (ctx) => {
 
     await check("Door states", () => Promise.resolve({
 
-      // Door state is seeded at connect from what the mode's own read establishes - the topology's hardware readings, the official doors read - and corrected live
-      // by the stream, so the count reports what those sources had to say. It is reported and never judged.
+      // Door state is seeded at connect from what the mode's own reads establish - the dashboard read, the topology's hardware readings, the official doors read -
+      // and corrected live by the stream, so the count reports what those sources had to say. It is reported and never judged.
       detail: connected.doorStates.size.toString() + " doors carry established state",
       status: "pass"
     }));

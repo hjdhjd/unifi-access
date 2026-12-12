@@ -6,8 +6,8 @@
  */
 import { AccessAbortedError, AccessApiError, AccessBootstrapError, AccessNetworkError, AccessProtocolError } from "../errors.ts";
 import type { AccessConnectionTransitionPayload, AccessStoreDispatchPayload } from "../diagnostics.ts";
-import { CONTROLLER_PATH, HOST, LOGIN_PATH, SELF_PATH, TOPOLOGY_PATH, mockController } from "./client-modes.helpers.ts";
-import { DOOR_HUB, READER_ID, UAH_ID, findPacket } from "../protocol/capture.helpers.ts";
+import { CONTROLLER_PATH, DASHBOARD_PATH, HOST, LOGIN_PATH, SELF_PATH, TOPOLOGY_PATH, dashboardBody, dashboardLocation, mockController } from "./client-modes.helpers.ts";
+import { DOOR_HUB, DOOR_MINI, DOOR_ULTRA, READER_ID, UAH_ID, findPacket } from "../protocol/capture.helpers.ts";
 import type { Interceptable, MockAgent } from "undici";
 import { TestClock, capturingLog, expectAt, present, settle, settleUntil, silentLog } from "homebridge-plugin-utils/testing";
 import { accessBootstrap2026Fixture, accessControllerInfoFixture } from "../protocol/topology.fixtures.ts";
@@ -21,6 +21,7 @@ import type { AccessWireEvent } from "../protocol/events.ts";
 import { FakeWebSocket } from "../transport/events-stream.helpers.ts";
 import assert from "node:assert/strict";
 import { channels } from "../diagnostics.ts";
+import { heldReply } from "../transport/mock-controller.helpers.ts";
 import { subscribeTo } from "../testing.helpers.ts";
 
 // The controller wraps every REST result in an envelope, and the two documents sit in it differently: the controller's own information is the payload itself, while
@@ -60,11 +61,13 @@ function interceptLogin(pool: Interceptable): void {
   pool.intercept({ method: "POST", path: LOGIN_PATH }).reply(200, "", { headers: { "set-cookie": "TOKEN=abc", "x-csrf-token": "csrf1" } });
 }
 
-// The pair of documents one connect or refresh pass fetches, plus the privilege check that follows a connect.
-function interceptPass(pool: Interceptable, options: { admin?: boolean; topology?: unknown[] } = {}): void {
+// The documents one connect or refresh pass fetches, plus the privilege check that follows a connect. The dashboard answers the shared rig's default, stating no
+// door, unless a row hands in the locations it means.
+function interceptPass(pool: Interceptable, options: { admin?: boolean; dashboard?: readonly object[]; topology?: unknown[] } = {}): void {
 
   pool.intercept({ method: "GET", path: CONTROLLER_PATH }).reply(200, controllerBody());
   pool.intercept({ method: "GET", path: TOPOLOGY_PATH }).reply(200, topologyBody(options.topology));
+  pool.intercept({ method: "GET", path: DASHBOARD_PATH }).reply(200, dashboardBody(options.dashboard));
   pool.intercept({ method: "GET", path: SELF_PATH }).reply(200, selfBody(options.admin ?? true));
 }
 
@@ -234,6 +237,7 @@ describe("AccessClient.connect", () => {
       interceptLogin(pool);
       pool.intercept({ method: "GET", path: CONTROLLER_PATH }).reply(200, controllerBody());
       pool.intercept({ method: "GET", path: TOPOLOGY_PATH }).reply(200, topologyBody());
+      pool.intercept({ method: "GET", path: DASHBOARD_PATH }).reply(200, dashboardBody());
       pool.intercept({ method: "GET", path: SELF_PATH }).reply(401, "unauthorized");
 
       await using client = await connect(agent);
@@ -456,6 +460,7 @@ describe("AccessClient.connect", () => {
 
         return topologyBody([poisoned]);
       }).persist();
+      pool.intercept({ method: "GET", path: DASHBOARD_PATH }).reply(200, () => dashboardBody()).persist();
 
       await assert.rejects(connect(agent, { clock, refreshIntervalMs: 1000 }), (error: unknown) => {
 
@@ -498,6 +503,7 @@ describe("AccessClient.connect", () => {
         return { data: controllerBody(), statusCode: 200 };
       }).persist();
       pool.intercept({ method: "GET", path: TOPOLOGY_PATH }).reply(200, () => topologyBody()).persist();
+      pool.intercept({ method: "GET", path: DASHBOARD_PATH }).reply(200, () => dashboardBody()).persist();
       pool.intercept({ method: "GET", path: SELF_PATH }).reply(200, () => selfBody(true)).persist();
 
       const captured = await connectCapturing(agent, { clock, refreshIntervalMs: 1000 });
@@ -561,8 +567,10 @@ describe("AccessClient.connect", () => {
       // second pass carries a moved uptime, so that its documents reaching the state model is observable rather than merely assumed.
       pool.intercept({ method: "GET", path: CONTROLLER_PATH }).reply(500, "boom");
       pool.intercept({ method: "GET", path: TOPOLOGY_PATH }).reply(200, topologyBody());
+      pool.intercept({ method: "GET", path: DASHBOARD_PATH }).reply(200, dashboardBody());
       pool.intercept({ method: "GET", path: CONTROLLER_PATH }).reply(200, controllerBody(accessControllerInfoFixture.host.uptime + 3600));
       pool.intercept({ method: "GET", path: TOPOLOGY_PATH }).reply(200, topologyBody());
+      pool.intercept({ method: "GET", path: DASHBOARD_PATH }).reply(200, dashboardBody());
 
       await using client = await connect(agent, { clock, refreshIntervalMs: 1000 });
 
@@ -616,6 +624,7 @@ describe("AccessClient.connect", () => {
       // shows, and the state the connect seeded is what the client keeps.
       pool.intercept({ method: "GET", path: CONTROLLER_PATH }).reply(200, controllerBody());
       pool.intercept({ method: "GET", path: TOPOLOGY_PATH }).reply(200, topologyBody([poisonedTopology()]));
+      pool.intercept({ method: "GET", path: DASHBOARD_PATH }).reply(200, dashboardBody());
 
       await using client = await AccessClient.connect({ clock, dispatcher: agent, host: HOST, log, password: "p", refreshIntervalMs: 1000, username: "u",
         webSocket: () => new FakeWebSocket() });
@@ -642,7 +651,7 @@ describe("AccessClient.connect", () => {
       interceptLogin(pool);
       interceptPass(pool);
 
-      // Both documents are held on one gate, so the pass is provably in flight at disposal, and both of its requests are provably settled before the wakes are read.
+      // Every document is held on one gate, so the pass is provably in flight at disposal, and every one of its requests is provably settled before the wakes are read.
       const release = Promise.withResolvers<undefined>();
       const held = async (body: string): Promise<{ data: string; statusCode: number }> => {
 
@@ -653,6 +662,7 @@ describe("AccessClient.connect", () => {
 
       pool.intercept({ method: "GET", path: CONTROLLER_PATH }).reply(() => held(controllerBody()));
       pool.intercept({ method: "GET", path: TOPOLOGY_PATH }).reply(() => held(topologyBody()));
+      pool.intercept({ method: "GET", path: DASHBOARD_PATH }).reply(() => held(dashboardBody()));
 
       const client = await connect(agent, { clock, refreshIntervalMs: 1000 });
 
@@ -667,7 +677,7 @@ describe("AccessClient.connect", () => {
         }
       })();
 
-      // The pass's two requests are counted as they settle, on the transport's end-of-request signal, which fires for an answered request and an aborted one alike.
+      // The pass's requests are counted as they settle, on the transport's end-of-request signal, which fires for an answered request and an aborted one alike.
       let settled = 0;
 
       using endSub = subscribeTo(channels.httpRequestEnd, () => { settled++; });
@@ -676,18 +686,198 @@ describe("AccessClient.connect", () => {
       clock.advance(1000);
       await settle();
 
-      // Dispose while the pass is parked on the gate, then release the gate and let both requests settle. Whatever the pass does next meets the store's terminal
+      // Dispose while the pass is parked on the gate, then release the gate and let every request settle. Whatever the pass does next meets the store's terminal
       // guard and changes nothing.
       await client[Symbol.asyncDispose]();
       release.resolve(undefined);
 
-      await settleUntil(() => settled === 2, { description: "both of the pass's requests to settle" });
+      await settleUntil(() => settled === 3, { description: "every one of the pass's requests to settle" });
       await settle();
 
       assert.equal(wakes.length, 0, "the late settlement woke no observer");
 
       ac.abort();
       await watching;
+    });
+  });
+
+  describe("door state from the dashboard read", () => {
+
+    // A door held under a rule and one standing under none, on the key set the dashboard answers each door with, the rule present only while one stands.
+    const held = { "dps": "close", "dps_connected": true, "emergency": { "hardware": "none", "software": "none" }, "is_unavailable": false, "location_id": DOOR_HUB,
+      "lock": "locked", "remain_unlock": { "state": "locked", "type": "keep_lock", "until": 3680199856 }, "unlock_suspend": { "status": "end", "unlock_type": "" } };
+    const idle = { "dps": "close", "dps_connected": true, "emergency": { "hardware": "none", "software": "none" }, "is_unavailable": false, "location_id": DOOR_MINI,
+      "lock": "locked", "unlock_suspend": { "status": "end", "unlock_type": "" } };
+
+    // What the topology's own hardware establishes for the door the dashboard rows leave unnamed, the seed a failed read falls back to for every door.
+    const ULTRA_SEED = { "dps": "open", "dps_connected": true, "location_id": DOOR_ULTRA, "lock": "locked" };
+    const HUB_SEED = { "dps": "none", "dps_connected": false, "location_id": DOOR_HUB, "lock": "locked" };
+
+    test("a credential connect states each door the read names, its lock rule included, in the dispatch that lands the topology", async () => {
+
+      const { agent, pool } = mockController();
+      const kinds: string[] = [];
+
+      interceptLogin(pool);
+      interceptPass(pool, { dashboard: [ dashboardLocation(DOOR_HUB, [held]), dashboardLocation(DOOR_MINI, [idle]) ] });
+
+      using dispatchSub = subscribeTo(channels.storeDispatch, (message) => void kinds.push(message.kind));
+      await using client = await connect(agent);
+
+      assert.deepEqual(client.doorStates.get(DOOR_HUB), held, "the held door carries the rule the controller reports");
+      assert.deepEqual(client.doorStates.get(DOOR_MINI), { ...idle, "remain_unlock": { "type": "" } }, "the idle door reads no rule rather than an unknown one");
+      assert.deepEqual(client.doorStates.get(DOOR_ULTRA), ULTRA_SEED, "a door the read did not name is seeded from the topology");
+      assert.deepEqual(kinds, [ "controllerChanged", "bootstrapLoaded" ], "and the door states add no dispatch of their own");
+    });
+
+    test("a dashboard read that fails, is refused, or answers with no envelope leaves connect to the topology seed, said once at debug level", async () => {
+
+      // A server error, the refusal a door hub answered inside a 200, and an HTML page in place of an envelope: each is a read that stated nothing.
+      for(const [ status, body ] of [ [ 500, "boom" ], [ 200, REFUSAL_BODY ], [ 200, "<html><body>Not Found</body></html>" ] ] as const) {
+
+        const { agent, pool } = mockController();
+        const log = capturingLog();
+
+        interceptLogin(pool);
+        pool.intercept({ method: "GET", path: CONTROLLER_PATH }).reply(200, controllerBody());
+        pool.intercept({ method: "GET", path: TOPOLOGY_PATH }).reply(200, topologyBody());
+        pool.intercept({ method: "GET", path: DASHBOARD_PATH }).reply(status, body);
+        pool.intercept({ method: "GET", path: SELF_PATH }).reply(200, selfBody(true));
+
+        // eslint-disable-next-line no-await-in-loop
+        await using client = (await connectCapturing(agent, { log })).client;
+
+        assert.deepEqual(client.doorStates.get(DOOR_HUB), HUB_SEED, body + ": the door is seeded from the topology, its rule not established");
+        assert.equal(log.entries.filter((entry) => (entry.level === "debug") && entry.message.startsWith("Unable to read the door states")).length, 1,
+          body + ": the failed read is said once");
+      }
+    });
+
+    test("a success envelope carrying no list of locations leaves connect to the topology seed, said once at debug level, while an empty list says nothing", async () => {
+
+      // A payload with no list is not the shape the read answers in, and an empty list is the controller stating no door: each seeds every door from the topology.
+      for(const [ body, said, reading ] of [ [ JSON.stringify({ code: 200, codeS: "SUCCESS", data: {}, error: "", msg: "" }), 1, "the unreadable read is said once" ],
+        [ dashboardBody(), 0, "the empty list is read silently" ] ] as const) {
+
+        const { agent, pool } = mockController();
+        const log = capturingLog();
+
+        interceptLogin(pool);
+        pool.intercept({ method: "GET", path: CONTROLLER_PATH }).reply(200, controllerBody());
+        pool.intercept({ method: "GET", path: TOPOLOGY_PATH }).reply(200, topologyBody());
+        pool.intercept({ method: "GET", path: DASHBOARD_PATH }).reply(200, body);
+        pool.intercept({ method: "GET", path: SELF_PATH }).reply(200, selfBody(true));
+
+        // eslint-disable-next-line no-await-in-loop
+        await using client = (await connectCapturing(agent, { log })).client;
+
+        assert.deepEqual(client.doorStates.get(DOOR_HUB), HUB_SEED, body + ": the door is seeded from the topology, its rule not established");
+        assert.equal(log.entries.filter((entry) => (entry.level === "debug") && entry.message.startsWith("Unable to read the door states")).length, said,
+          body + ": " + reading);
+      }
+    });
+
+    test("a caller's abort while the dashboard read is in flight fails the connect as the abort it is, never as a read that failed", async () => {
+
+      const { agent, pool } = mockController();
+      const controller = new AbortController();
+      const log = capturingLog();
+      let documentsSettled = 0;
+
+      // The other documents answer at once and the dashboard holds its reply open, so the abort can only land on the dashboard read.
+      interceptLogin(pool);
+      pool.intercept({ method: "GET", path: CONTROLLER_PATH }).reply(200, controllerBody());
+      pool.intercept({ method: "GET", path: TOPOLOGY_PATH }).reply(200, topologyBody());
+      pool.intercept({ method: "GET", path: DASHBOARD_PATH }).reply(200, dashboardBody()).delay(2000);
+
+      using endSub = subscribeTo(channels.httpRequestEnd, (message) => {
+
+        if(message.url.includes("/access/info") || message.url.includes("/topology4")) {
+
+          documentsSettled++;
+        }
+      });
+
+      const connecting = connectCapturing(agent, { log, signal: controller.signal });
+
+      await settleUntil(() => documentsSettled === 2, { description: "the other documents to settle" });
+      controller.abort();
+
+      // The abort leaves the read as itself: a read that absorbed it would say it failed and let the connect run on to a later stage that refuses the signal.
+      await assert.rejects(connecting, AccessAbortedError);
+      assert.equal(log.entries.some((entry) => entry.message.startsWith("Unable to read the door states")), false, "the abort is not reported as a failed read");
+    });
+
+    test("a recovery re-reads every door the dashboard states", async () => {
+
+      const { agent, pool } = mockController();
+      const clock = new TestClock();
+
+      // The connect reads the door held, and the recovery's read finds the rule ended: the probe, then the documents, then the privilege re-check.
+      interceptLogin(pool);
+      interceptPass(pool, { dashboard: [dashboardLocation(DOOR_HUB, [held])] });
+      pool.intercept({ method: "GET", path: TOPOLOGY_PATH }).reply(200, topologyBody());
+      interceptPass(pool, { dashboard: [dashboardLocation(DOOR_HUB, [{ ...held, "remain_unlock": undefined }])] });
+
+      const captured = await connectCapturing(agent, { clock });
+
+      await using client = captured.client;
+
+      assert.equal(client.doorStates.get(DOOR_HUB)?.remain_unlock?.type, "keep_lock");
+
+      captured.ws.emitError(new Error("socket dropped"));
+
+      await settleUntil(() => {
+
+        clock.advance(0);
+
+        return client.connection.state === "healthy";
+      }, { description: "recovery to complete" });
+
+      assert.deepEqual(client.doorStates.get(DOOR_HUB)?.remain_unlock, { "type": "" }, "the recovery's read restated the door, its rule ended");
+    });
+
+    test("a report landing while a refresh's read is in flight reads that read's older entry until the door reports again", async () => {
+
+      const { agent, pool } = mockController();
+      const clock = new TestClock();
+      const older = heldReply(200, dashboardBody([dashboardLocation(DOOR_HUB, [held])]));
+      let dashboardStarted = false;
+
+      interceptLogin(pool);
+      interceptPass(pool, { dashboard: [dashboardLocation(DOOR_HUB, [held])] });
+      pool.intercept({ method: "GET", path: CONTROLLER_PATH }).reply(200, controllerBody());
+      pool.intercept({ method: "GET", path: TOPOLOGY_PATH }).reply(200, topologyBody());
+      pool.intercept({ method: "GET", path: DASHBOARD_PATH }).reply(older.reply);
+
+      const captured = await connectCapturing(agent, { clock, refreshIntervalMs: 1000 });
+
+      await using client = captured.client;
+
+      using startSub = subscribeTo(channels.httpRequestStart, (message) => {
+
+        if(message.url.includes("/dashboard/")) {
+
+          dashboardStarted = true;
+        }
+      });
+
+      // The refresh's read is held open, and the door reports itself unlocked under no rule while it is: the report is the newer statement.
+      clock.advance(1000);
+      await settleUntil(() => dashboardStarted, { description: "the refresh's dashboard read to be in flight" });
+      captured.ws.emitMessage(doorStateFrame(DOOR_HUB, "unlocked"));
+
+      assert.equal(client.doorStates.get(DOOR_HUB)?.lock, "unlocked");
+
+      // The read the controller answered before the report lands after it and is the window the reducer accepts: the older entry stands until the door reports again.
+      older.release();
+      await settleUntil(() => client.doorStates.get(DOOR_HUB)?.lock === "locked", { description: "the refresh to land its older entry" });
+
+      assert.deepEqual(client.doorStates.get(DOOR_HUB), held);
+
+      captured.ws.emitMessage(doorStateFrame(DOOR_HUB, "unlocked"));
+
+      assert.equal(client.doorStates.get(DOOR_HUB)?.lock, "unlocked", "the door's next report corrects it");
     });
   });
 
@@ -725,6 +915,7 @@ describe("AccessClient.connect", () => {
       interceptLogin(pool);
       pool.intercept({ method: "GET", path: CONTROLLER_PATH }).reply(200, controllerBody());
       pool.intercept({ method: "GET", path: TOPOLOGY_PATH }).reply(200, topologyBody());
+      pool.intercept({ method: "GET", path: DASHBOARD_PATH }).reply(200, dashboardBody());
       pool.intercept({ method: "GET", path: SELF_PATH }).reply(200, JSON.stringify({ ...account, "scopes": ["edit:access.device"] }));
 
       const captured = await connectCapturing(agent);
@@ -763,6 +954,7 @@ describe("AccessClient.connect", () => {
       interceptLogin(pool);
       pool.intercept({ method: "GET", path: CONTROLLER_PATH }).reply(200, controllerBody());
       pool.intercept({ method: "GET", path: TOPOLOGY_PATH }).reply(200, topologyBody());
+      pool.intercept({ method: "GET", path: DASHBOARD_PATH }).reply(200, dashboardBody());
       pool.intercept({ method: "GET", path: SELF_PATH }).reply(200, JSON.stringify({ ...account, "scopes": ["edit:access.device"] }));
 
       const captured = await connectCapturing(agent);
@@ -1257,6 +1449,7 @@ describe("AccessClient.connect", () => {
       pool.intercept({ method: "GET", path: TOPOLOGY_PATH }).reply(200, topologyBody());
       pool.intercept({ method: "GET", path: CONTROLLER_PATH }).reply(200, controllerBody());
       pool.intercept({ method: "GET", path: TOPOLOGY_PATH }).reply(200, topologyBody());
+      pool.intercept({ method: "GET", path: DASHBOARD_PATH }).reply(200, dashboardBody());
       pool.intercept({ method: "GET", path: SELF_PATH }).reply(200, selfBody(true));
 
       const payloads: AccessConnectionTransitionPayload[] = [];

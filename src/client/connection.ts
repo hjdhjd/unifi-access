@@ -195,8 +195,8 @@ export interface ThrottleSource {
  * - `eventStreamFactory` builds a notification stream. It is the single construction path, used for the initial stream and for every relaunch, and its optional
  *   signal binds only to the initial connect - a relaunch must not inherit a signal that may already have fired.
  * - `packetSink` and `rawPacketSink` receive what the live stream decodes; the composition root fans them into the store and the client's own rails.
- * - `reBootstrap` re-reads what the client seeded from - the document pair where it holds credentials, the official listings where it holds only a token - and
- *   applies it, so recovery re-seeds state through the path the connect seed took.
+ * - `reBootstrap` re-reads what the client seeded from - the documents where it holds credentials, the official listings and the lock rule of each listed door
+ *   bound to a hub where it holds only a token - and applies it, so recovery re-seeds state through the path the connect seed took.
  * - `refreshAdminStatus` re-checks the account's privilege after a successful relaunch. It is called and not awaited, so a slow or hanging check cannot hold
  *   recovery open.
  * - `verify` is the reachability probe.
