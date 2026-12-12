@@ -483,9 +483,9 @@ describe("the hub commands", () => {
     const directRecord = (members: Record<string, unknown> = {}): string => JSON.stringify({ "code": 1, "codeS": "SUCCESS", "data": { "door_status": "lock",
       "end_time_interval": 1755300000, "location_id": DOOR_HUB, "schedule_end_time": 0, "temp_lock_type": "", "type": "keep_unlock", "unlock_period": 0,
       "unlock_period_start": 0, ...members }, "error": "", "msg": "success" });
-    const path = "/proxy/access/api/v2/device/" + UAH_ID + "/lock";
+    const path = "/proxy/access/api/v2/device/" + UAH_ID + "/lock?location_id=" + DOOR_HUB;
 
-    test("reads the device's own resource and answers in the official shape, the rule's end mapped onto ended_time", async () => {
+    test("reads the device's own resource for the door it names and answers in the official shape, the rule's end mapped onto ended_time", async () => {
 
       const fixture = deviceFixture(accessBootstrap2026Fixture);
 

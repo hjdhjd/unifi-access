@@ -410,11 +410,11 @@ describe("the hub commands under routing", () => {
       const fixture = routedFixture({ refuse: () => new AccessApiError("too old", { code: "CODE_DEVICE_API_NOT_SUPPORTED" }) });
 
       intercept(fixture, { body: JSON.stringify({ "code": 1, "codeS": "SUCCESS", "data": { "end_time_interval": 0, "type": "" }, "msg": "success" }), method: "GET",
-        path: "/proxy/access/api/v2/device/" + UAH_ID + "/lock" });
+        path: "/proxy/access/api/v2/device/" + UAH_ID + "/lock?location_id=" + DOOR_HUB });
 
       assert.deepEqual(await present(fixture.registry.hub(UAH_ID), "the hub").lockRule(), { "ended_time": 0, "type": "" });
       assert.deepEqual(fixture.official.lockRuleReads, [], "the official attempt was refused rather than recorded");
-      assert.equal(expectAt(fixture.captured, 0, "the direct read").path, "/proxy/access/api/v2/device/" + UAH_ID + "/lock");
+      assert.equal(expectAt(fixture.captured, 0, "the direct read").path, "/proxy/access/api/v2/device/" + UAH_ID + "/lock?location_id=" + DOOR_HUB);
     });
 
     test("reads through the device's own resource alone on a client held to the direct API", async () => {
@@ -422,7 +422,7 @@ describe("the hub commands under routing", () => {
       const fixture = routedFixture({ override: "direct-only" });
 
       intercept(fixture, { body: JSON.stringify({ "code": 1, "codeS": "SUCCESS", "data": { "end_time_interval": 0, "type": "" }, "msg": "success" }), method: "GET",
-        path: "/proxy/access/api/v2/device/" + UAH_ID + "/lock" });
+        path: "/proxy/access/api/v2/device/" + UAH_ID + "/lock?location_id=" + DOOR_HUB });
 
       await present(fixture.registry.hub(UAH_ID), "the hub").lockRule();
 

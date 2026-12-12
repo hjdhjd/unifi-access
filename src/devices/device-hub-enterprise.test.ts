@@ -128,21 +128,27 @@ describe("the multi-door hub matrix", () => {
     assert.ok(named.every((device) => device === EAH_ID), "every request names the hub: " + named.join(", "));
   });
 
-  test("a door's lock-rule read takes the official path alone, where a whole hub keeps its direct read", async () => {
+  test("a door of a multi-door hub reads its own rule on the hub's direct resource, naming its door, as a whole hub does", async () => {
 
-    // A credential-only client holds no official path, so a door of a multi-door hub has no way to read its rule: the hub's direct read names no door.
+    /* A credential-only client holds no official path, so the direct read is the only one, and it names the door it asks about beside the hub's address: the
+     * controller's handler reads the rule of the door the query names, each door of a hub driving several among them. A door the handle does not drive stays a
+     * read the direct path makes no claim to, and is refused without a request.
+     */
     const fixture = deviceFixture(accessBootstrapEahFixture);
     const port2 = present(fixture.registry.accessPoint(EAH_PORT_2), "port 2");
-
-    await assert.rejects(port2.lockRule(), AccessCapabilityError);
-    assert.equal(fixture.captured.length, 0, "nothing was sent to the hub's direct resource");
-
     const garage = present(fixture.registry.hub(EAH_GARAGE_HUB_ID), "the garage door's UA Hub");
+    const answer = JSON.stringify({ "code": 1, "codeS": "SUCCESS", "data": { "end_time_interval": 0, "type": "reset" }, "msg": "success" });
 
-    intercept(fixture, { body: JSON.stringify({ "code": 1, "codeS": "SUCCESS", "data": { "end_time_interval": 0, "type": "reset" }, "msg": "success" }),
-      method: "GET", path: "/proxy/access/api/v2/device/" + EAH_GARAGE_HUB_ID + "/lock" });
+    await assert.rejects(port2.lockRule({ doorId: garage.doorId }), AccessCapabilityError);
+    assert.equal(fixture.captured.length, 0, "nothing was sent for a door the handle does not drive");
 
-    assert.deepEqual(await garage.lockRule(), { "ended_time": 0, "type": "reset" }, "the whole hub reads its door's rule directly");
+    intercept(fixture, { body: answer, method: "GET", path: "/proxy/access/api/v2/device/" + EAH_ID + "/lock?location_id=" + port2.doorId });
+    intercept(fixture, { body: answer, method: "GET", path: "/proxy/access/api/v2/device/" + EAH_GARAGE_HUB_ID + "/lock?location_id=" + garage.doorId });
+
+    assert.deepEqual(await port2.lockRule(), { "ended_time": 0, "type": "reset" }, "the door reads its own rule on its hub's resource");
+    assert.deepEqual(await garage.lockRule(), { "ended_time": 0, "type": "reset" }, "and the whole hub reads its door's rule the same way");
+    assert.deepEqual(fixture.captured.map((request) => request.path), [ "/proxy/access/api/v2/device/" + EAH_ID + "/lock?location_id=" + port2.doorId,
+      "/proxy/access/api/v2/device/" + EAH_GARAGE_HUB_ID + "/lock?location_id=" + garage.doorId ]);
   });
 
   test("a door answers its own hub's doorbell ring", async () => {

@@ -100,19 +100,21 @@ export function lockRuleEndpoint(host: string, id: string, locationId: string): 
 }
 
 /**
- * The endpoint that reads the lock rule in force on a device's door - the read beside {@link lockRuleEndpoint}'s write. It is keyed by the device as that resource is,
- * and it answers for the door the device resolves for itself.
+ * The endpoint that reads the lock rule in force on the door a device drives - the read beside {@link lockRuleEndpoint}'s write. It is keyed by the device as that
+ * resource is, and it names the door it asks about the same way, because the controller's handler reads the rule of the door the query names, each door of a hub
+ * driving several among them. That reading rests on the controller's own handler rather than on a capture, which covers a hub driving one door alone.
  *
- * @param host - The controller's URL authority: the address without a scheme, an IPv6 literal bracketed and any port kept.
- * @param id   - The device's `unique_id`.
+ * @param host       - The controller's URL authority: the address without a scheme, an IPv6 literal bracketed and any port kept.
+ * @param id         - The device's `unique_id`.
+ * @param locationId - The `unique_id` of the door whose rule is read.
  *
  * @returns The fully-qualified endpoint URL.
  *
  * @category Devices
  */
-export function deviceLockEndpoint(host: string, id: string): string {
+export function deviceLockEndpoint(host: string, id: string, locationId: string): string {
 
-  return deviceEndpoint(host, id) + "/lock";
+  return deviceEndpoint(host, id) + "/lock?location_id=" + encodeURIComponent(locationId);
 }
 
 /**

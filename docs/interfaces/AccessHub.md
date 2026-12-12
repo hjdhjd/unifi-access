@@ -503,11 +503,12 @@ otherwise, which is what answers a client holding credentials alone. A read perf
 capabilities, a timeout or the token refused the permission to view a door among them, is answered from the direct path on a client that holds it, and a
 refusal of that permission leaves every door command its official path. Both answer in the official shape, so a caller reads one shape whichever path answered.
 
-**A read can name the door it asks about.** `doorId` defaults to this handle's own door, and a read naming any other door takes the official path alone,
-because the direct resource is keyed by the hardware, names no door, and answers for the door a whole hub drives. For the same reason the read of one door of
-a hub driving several takes the official path alone whichever door it names: the hub's direct resource answers for no one of its doors. A client with no
-working official path refuses such a read rather than answering with another door's rule, and an official failure of such a read reaches the caller as itself,
-the token's refused permission among them.
+**A read can name the door it asks about.** `doorId` defaults to this handle's own door, and a read naming any other door takes the official path alone:
+the direct resource is keyed by the hardware at [AccessHub.hubId](#hubid) and names the door it asks about, so the door this handle drives, a whole hub's or one
+door of a hub driving several, is read there exactly as the default is, while a door the handle does not drive is a read the direct path holds no claim to. A
+client with no working official path refuses such a read rather than answering with another door's rule, and an official failure of such a read reaches the
+caller as itself, the token's refused permission among them. That the direct resource answers for the door it names, one door of a hub driving several among
+them, rests on the controller's own handler rather than on a capture, which covers a hub driving one door alone.
 
 #### Parameters
 
