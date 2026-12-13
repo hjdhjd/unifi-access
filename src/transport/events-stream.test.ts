@@ -618,7 +618,7 @@ describe("EventStream", () => {
       assert.equal(packets.length, 0);
       assert.equal(raw.length, 0);
       assert.equal(errors.length, 0);
-      assert.equal(stream.lastMessageAt, 5000, "the heartbeat still stamps liveness, which is its entire purpose");
+      assert.equal(stream.lastMessageAt, clock.monotonic(), "the heartbeat still stamps liveness, which is its entire purpose");
     });
 
     test("an empty frame is absorbed in silence", async () => {
@@ -645,7 +645,7 @@ describe("EventStream", () => {
       assert.equal(raw.length, 0);
       assert.equal(errors.length, 0);
       assert.equal(log.entries.length, connectLines, "an empty frame is not worth reporting at any level");
-      assert.equal(stream.lastMessageAt, 1000);
+      assert.equal(stream.lastMessageAt, clock.monotonic());
     });
 
     test("a frame that cannot be read as text is skipped without emitting", async () => {
@@ -688,7 +688,7 @@ describe("EventStream", () => {
 
       // Liveness comes from any frame at all, so a frame we could not read still proves the channel is carrying traffic. This is the path where that claim has
       // nothing else to stand on - no rail emission accompanies it.
-      assert.equal(stream.lastMessageAt, 4321);
+      assert.equal(stream.lastMessageAt, clock.monotonic());
 
       // A subsequent good frame still flows - one bad frame does not desync the channel, because WebSocket frames are independently delimited.
       ws.emitMessage(frame(packet));
@@ -722,7 +722,7 @@ describe("EventStream", () => {
 
       // Both frames were rejected, yet both still stamped liveness - a channel sending us things we decline is a channel that is very much alive, and nothing else
       // on this path records that it delivered anything.
-      assert.equal(stream.lastMessageAt, 9876);
+      assert.equal(stream.lastMessageAt, clock.monotonic());
     });
 
     test("a decode failure does not terminate an open packets() iterator", async () => {
@@ -1174,14 +1174,12 @@ describe("EventStream", () => {
       const { stream, ws } = await openStream({ clock });
       const errors = collect(stream, "error");
 
-      /* A frame lands a tick short of the watchdog's first wake, and the wall clock is then set back by the time that had passed. The test clock moves its monotonic
-       * reading on forward steps alone, so the step back leaves that reading where the frame stamped it, and the wake comes due once virtual time reaches it again a
-       * threshold later. By then the time that has passed since the frame is the whole threshold while the wall clock reads a single millisecond since it, so only a
-       * silence measured on the monotonic reading trips here.
+      /* A frame lands as the stream opens, and the wall clock is then set back by a whole threshold. The watchdog's wake is armed on the monotonic timeline, which a
+       * wall step never moves, so it comes due a threshold after the frame. By then the monotonic reading has moved the whole threshold since the frame while the
+       * wall clock reads exactly what it read at the frame, so only a silence measured on the monotonic reading trips here.
        */
-      clock.advance(ACCESS_EVENTS_HEARTBEAT_TIMEOUT - 1);
       ws.emitMessage(HEARTBEAT_FRAME);
-      clock.advance(-(ACCESS_EVENTS_HEARTBEAT_TIMEOUT - 1));
+      clock.stepWall(-ACCESS_EVENTS_HEARTBEAT_TIMEOUT);
       clock.advance(ACCESS_EVENTS_HEARTBEAT_TIMEOUT);
       await settle();
 
@@ -1457,7 +1455,7 @@ describe("EventStream", () => {
       clock.advance(1234);
       ws.emitMessage(frame(packet));
 
-      assert.equal(stream.lastMessageAt, 1234);
+      assert.equal(stream.lastMessageAt, clock.monotonic());
     });
 
     /* Each way an open stream tears down ends what its events handed out, whatever started the teardown: a stream opened without a signal ends once it has delivered

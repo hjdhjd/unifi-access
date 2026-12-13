@@ -429,18 +429,17 @@ export async function createLoopbackTcpProxy(port: number): Promise<LoopbackTcpP
   };
 }
 
-/** A TLS peer behind a TCP proxy: where to reach it, and the proxy's acts on the client's connection past the peer's TLS layer. */
+/** A TLS peer behind a TCP proxy: where to reach it, and the proxy's write to the client's connection past the peer's TLS layer. */
 export interface TlsProxyLoopback extends AsyncDisposable {
 
   readonly host: string;
   readonly origin: string;
-  reset(): void;
   write(bytes: Buffer): void;
 }
 
 /**
  * A loopback TLS peer presenting the throwaway self-signed identity these suites share and answering a minimal `200`, reached through a
- * {@link createLoopbackTcpProxy | TCP proxy}, so a row can reset the client's connection or write raw bytes to it once the handshake is over.
+ * {@link createLoopbackTcpProxy | TCP proxy}, so a row can write raw bytes to the client's connection once the handshake is over.
  *
  * @returns The listening peer and its proxy. Dispose it to sever every connection and stop listening.
  */
@@ -470,7 +469,6 @@ export async function createTlsProxyLoopback(): Promise<TlsProxyLoopback> {
     },
     host: proxy.host,
     origin: "https://" + proxy.host,
-    reset: (): void => proxy.reset(),
     write: (bytes: Buffer): void => proxy.write(bytes)
   };
 }

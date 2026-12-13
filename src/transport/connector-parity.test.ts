@@ -13,7 +13,7 @@ import { Agent, request } from "undici";
 import { CLOSING_RESPONSE, CORRUPT_TLS_RECORD, DIAL_SETTLE_BOUND_MS, KEEP_ALIVE_RESPONSE, createHttpsLoopback, createScriptedLoopback, createSilentLoopback,
   createTlsProxyLoopback, elapsedSince } from "./loopback.helpers.ts";
 import { describe, test } from "node:test";
-import { expectAt, freePort, present, settle, waitUntil } from "homebridge-plugin-utils/testing";
+import { expectAt, freePort, present, waitUntil } from "homebridge-plugin-utils/testing";
 import type { OwnedConnector } from "./connector.ts";
 import type { Socket } from "node:net";
 import assert from "node:assert/strict";
@@ -306,7 +306,7 @@ describe("createOwnedConnector parity with homebridge-plugin-utils", () => {
         assert.equal(connector.lastConnectionFailure, undefined, "a release destroys its sockets bare, which raises no error to record");
       });
 
-      test("a TLS error after the handshake is recorded while the socket stays open", async (t) => {
+      test("a TLS error after the handshake is recorded and stands through the close that follows it", async (t) => {
 
         const peer = await createTlsProxyLoopback();
         const connector = build({ allowH2: false, verifyTls: false });
@@ -327,15 +327,17 @@ describe("createOwnedConnector parity with homebridge-plugin-utils", () => {
 
         await waitUntil(() => connector.lastConnectionFailure !== undefined, { description: "the client's TLS layer to raise its error over the corrupt record" });
 
-        assert.match(String(codeOf(connector.lastConnectionFailure)), /^ERR_SSL_/u, "the record is the TLS layer's own error");
+        const recorded = connector.lastConnectionFailure;
 
-        // Nothing destroys an idle socket over a TLS error, so no close follows it, and a record read at the socket's close would hold nothing.
-        await settle(5);
+        assert.match(String(codeOf(recorded)), /^ERR_SSL_/u, "the record is the TLS layer's own error");
 
-        assert.equal(expectAt(vended, 0, "the socket the dial vended").destroyed, false, "the socket stays open after the TLS error it raised");
+        // The transport closes the socket over the error it raised with a bare destroy, so the close reports no error and the record taken at the error is what names it.
+        await waitUntil(() => expectAt(vended, 0, "the socket the dial vended").closed, { description: "the transport to close the socket over its TLS error" });
+
+        assert.equal(connector.lastConnectionFailure, recorded, "the close that follows the TLS error leaves its record standing");
       });
 
-      test("a later error the socket raises does not replace the first", async (t) => {
+      test("a second socket's error does not replace the first socket's record", async (t) => {
 
         const peer = await createTlsProxyLoopback();
         const connector = build({ allowH2: false, verifyTls: false });
@@ -351,20 +353,22 @@ describe("createOwnedConnector parity with homebridge-plugin-utils", () => {
           await peer[Symbol.asyncDispose]();
         });
 
-        assert.equal(await fetchStatus(agent, peer.origin), 200);
+        // Two requests in flight at once take a connection each, so the pool holds two established sockets for the corrupt record to reach.
+        assert.deepEqual(await Promise.all([ fetchStatus(agent, peer.origin), fetchStatus(agent, peer.origin) ]), [ 200, 200 ]);
+        assert.equal(vended.length, 2, "the two requests hold two connections");
 
-        expectAt(vended, 0, "the socket the dial vended").on("error", (error: unknown) => raised.push(error));
+        // The connector's own listener is on each socket ahead of this one, so whichever socket raises first has been recorded by the time its error lands here.
+        for(const socket of vended) {
+
+          socket.on("error", (error: unknown) => raised.push(error));
+        }
+
         peer.write(CORRUPT_TLS_RECORD);
 
-        await waitUntil(() => connector.lastConnectionFailure !== undefined, { description: "the client's TLS layer to raise its error over the corrupt record" });
+        await waitUntil(() => raised.length >= 2, { description: "both sockets to raise their TLS errors over the corrupt record" });
 
-        const first = connector.lastConnectionFailure;
-
-        peer.reset();
-
-        await waitUntil(() => raised.some((error) => codeOf(error) === "ECONNRESET"), { description: "the socket to raise the reset that followed" });
-
-        assert.equal(connector.lastConnectionFailure, first, "the first error the socket raised stands, the reset after it being its consequence");
+        assert.notEqual(raised[0], raised[1], "each socket raises its own error");
+        assert.equal(connector.lastConnectionFailure, raised[0], "the first socket's error stands, one slot serving every socket the connector holds");
       });
 
       test("a successful connect clears what an earlier connection recorded", async (t) => {
