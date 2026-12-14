@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## 2.2.0 (2026-12-13)
+  * New feature: doorbell answering. `device.answerDoorbell()` and `device.declineDoorbell()` reply to a ring, rings from a doorbell wired to a hub arrive as `doorbellRing` events, and `isWiredDoorbellRing` tells the two sources apart.
+  * New feature: gate controls. `hub.open()` opens a gate and takes an `actor` as `hub.unlock()` does, as do `hub.close()` and `hub.stop()`, door state reports a gate's operating mode and operators, and `gateSetup` reads a gate's mode and button count.
+  * New feature: `hub.lockRule()` reads the lock rule in force on a hub or any of its doors.
+  * New feature: connect-time door state. `hub.doorState` carries every door's lock, position, and lock rule as soon as `connect()` returns, token-only clients included, and an empty `remain_unlock.type` means no lock rule stands.
+  * Improvement: `client.accessPoints` covers every hub driving several doors, UA Retrofit and UA Gate hubs included, and `hubDoorScopes` answers which doors a hub drives.
+  * Improvement: `hub.setLockRule()` carries `keep_lock` and `lock_now` over the direct API...only `lock_early` still needs the official API.
+  * Improvement: refused sign-ins carry the controller's reason as `signInReason` on `AccessAuthError` and `AccessAuthorizationError`.
+  * Improvement: `ACCESS_AUTHENTICATION_TYPES` labels every unlock method the controller reports, from PINs and fingerprints to Touch Pass and exit buttons.
+  * Fix: door state for each door of a multi-door hub comes from that door's own sensors.
+  * Fix: door-state, visitor, system-log, and lock-rule types match what the controller sends.
+  * Fix: system log exports retry transient failures as other official reads do.
+  * Fix: `ufa`'s `--count` and `--limit` refuse anything but plain digits rather than reading `--count=` as no limit or `0x10` as sixteen.
+  * Housekeeping.
+
 ## 2.1.1 (2026-11-19)
   * Fix: API tokens missing a permission now raise `AccessAuthorizationError` rather than an `AccessAuthError` calling the token invalid or revoked, and both carry the controller's own refusal as their `cause`.
   * Fix: clients holding both credentials and a token no longer stop using the token for every command when the controller refuses it one permission...only the commands needing that permission fall back to credentials.
