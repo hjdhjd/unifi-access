@@ -136,9 +136,14 @@ export const ACCESS_DOORBELL_REASON_CODES: Readonly<Record<number, string>> = {
  * Rendering for a person is the whole of what this table is for: a protocol decision reads the token itself, and the token is what stays in anything
  * machine-facing.
  *
+ * The set is the controller's own credential vocabulary, read from the UniFi Access application rather than from the reference, which enumerates none of it:
+ * every token its system-log rules match on and its unlock-log builders write. Each meaning follows the application's own English rendering of the token where it
+ * has one, so `REX`, `REN`, and `REL` read as the request-to-exit, request-to-enter, and remote-release inputs its log strings name, and the wallet tokens name
+ * the wallet or device the pass was held in. `NACL` appears only on a failed unlock, which the application renders as a device error.
+ *
  * Absence is a real answer, so there is no fallback row. A token outside the set below reads as absent and a consumer shows the spelling the wire sent rather
- * than a meaning this library invented for it...the set is bounded by what captures have shown rather than by what the reference documents, which enumerates none
- * of this vocabulary, so a row arrives here when a capture shows the spelling and never by speculation about what else a reader might report.
+ * than a meaning this library invented for it...a row arrives here when the application itself names the token, never by speculation about what else a reader
+ * might report.
  *
  * The keys are the uppercase spelling, which is what the webhook, the socket's `access.logs.add` frames, and the official system-logs endpoint all deliver. The
  * socket's `access.logs.insights.add` frames spell the same vocabulary lowercase, so a consumer reading that one channel folds case before looking a token up.
@@ -147,9 +152,43 @@ export const ACCESS_DOORBELL_REASON_CODES: Readonly<Record<number, string>> = {
  */
 export const ACCESS_AUTHENTICATION_TYPES: Readonly<Record<string, string>> = {
 
+  BT: "mobile unlock over Bluetooth",
+  BT_BUTTON: "unlock button in the mobile app over Bluetooth",
+  BT_TAP: "mobile tap at the reader over Bluetooth",
+  BUTTON_DOOR_BELL: "doorbell button",
   CALL: "answered doorbell call",
+  FACE: "face unlock",
+  FINGERPRINT: "fingerprint",
+  LICENSEPLATE: "license plate",
+  MOBILE_BUTTON: "unlock button in the mobile app",
+  MOBILE_BUTTON_CLOSE: "close button in the mobile app",
+  MOBILE_BUTTON_OPEN: "open button in the mobile app",
+  MOBILE_BUTTON_STOP: "stop button in the mobile app",
+  MOBILE_TAP: "mobile tap at the reader",
+  NACL: "device error",
   NFC: "NFC credential",
+  PIN_CODE: "PIN",
+  QR_CODE: "QR code",
+  REL: "remote-release button",
+  REMOTE: "remote command",
+  REMOTE_LOCK_USER: "remote close command",
+  REMOTE_STOP_USER: "remote stop command",
   REMOTE_THROUGH_UAH: "remote command through the hub",
+  REMOTE_THROUGH_UAH_CLOSE: "remote close command through the hub",
+  REMOTE_THROUGH_UAH_STOP: "remote stop command through the hub",
+  REMOTE_THROUGH_UAH_USER: "remote command through the hub",
+  REMOTE_UNLOCK: "remote unlock command",
+  REMOTE_UNLOCK_USER: "remote unlock command",
+  REN: "request-to-enter button",
+  REN_DOOR_BELL: "doorbell through a request-to-enter device",
+  REX: "request-to-exit button",
+  WALLET_NFC_ANDROID_PAD: "wallet NFC from an Android tablet",
+  WALLET_NFC_ANDROID_PHONE: "wallet NFC from an Android phone",
+  WALLET_NFC_ANDROID_WATCH: "wallet NFC from an Android watch",
+  WALLET_NFC_APPLE: "wallet NFC from Apple Wallet",
+  WALLET_NFC_GOOGLE: "wallet NFC from Google Wallet",
+  WALLET_NFC_IPHONE: "wallet NFC from an iPhone",
+  WALLET_NFC_IWATCH: "wallet NFC from an Apple Watch",
   WAVE: "hand wave at the reader"
 };
 

@@ -168,20 +168,30 @@ describe("ACCESS_AUTHENTICATION_TYPES", () => {
 
     assert.equal(ACCESS_AUTHENTICATION_TYPES["CALL"], "answered doorbell call");
     assert.equal(ACCESS_AUTHENTICATION_TYPES["NFC"], "NFC credential");
+    assert.equal(ACCESS_AUTHENTICATION_TYPES["PIN_CODE"], "PIN");
     assert.equal(ACCESS_AUTHENTICATION_TYPES["REMOTE_THROUGH_UAH"], "remote command through the hub");
+    assert.equal(ACCESS_AUTHENTICATION_TYPES["REX"], "request-to-exit button");
+    assert.equal(ACCESS_AUTHENTICATION_TYPES["WALLET_NFC_IPHONE"], "wallet NFC from an iPhone");
     assert.equal(ACCESS_AUTHENTICATION_TYPES["WAVE"], "hand wave at the reader");
   });
 
-  test("names every spelling the captures have shown, and no others", () => {
+  test("names every token the controller's own system-log rules and unlock-log builders write, and no others", () => {
 
-    assert.deepEqual(Object.keys(ACCESS_AUTHENTICATION_TYPES).sort(), [ "CALL", "NFC", "REMOTE_THROUGH_UAH", "WAVE" ]);
+    assert.deepEqual(Object.keys(ACCESS_AUTHENTICATION_TYPES).sort(), [
+
+      "BT", "BT_BUTTON", "BT_TAP", "BUTTON_DOOR_BELL", "CALL", "FACE", "FINGERPRINT", "LICENSEPLATE", "MOBILE_BUTTON", "MOBILE_BUTTON_CLOSE", "MOBILE_BUTTON_OPEN",
+      "MOBILE_BUTTON_STOP", "MOBILE_TAP", "NACL", "NFC", "PIN_CODE", "QR_CODE", "REL", "REMOTE", "REMOTE_LOCK_USER", "REMOTE_STOP_USER", "REMOTE_THROUGH_UAH",
+      "REMOTE_THROUGH_UAH_CLOSE", "REMOTE_THROUGH_UAH_STOP", "REMOTE_THROUGH_UAH_USER", "REMOTE_UNLOCK", "REMOTE_UNLOCK_USER", "REN", "REN_DOOR_BELL", "REX",
+      "WALLET_NFC_ANDROID_PAD", "WALLET_NFC_ANDROID_PHONE", "WALLET_NFC_ANDROID_WATCH", "WALLET_NFC_APPLE", "WALLET_NFC_GOOGLE", "WALLET_NFC_IPHONE",
+      "WALLET_NFC_IWATCH", "WAVE"
+    ]);
   });
 
-  test("reads a token outside the observed set as having no meaning to state", () => {
+  test("reads a token outside the controller's vocabulary as having no meaning to state", () => {
 
-    // The reference enumerates none of this vocabulary, so the set is bounded by what captures have shown and a spelling none of them carries is deliberately
-    // absent. A consumer meeting one shows the token the wire sent rather than a meaning this library invented for it.
-    assert.equal(ACCESS_AUTHENTICATION_TYPES["FINGERPRINT"], undefined);
+    // The set is bounded by what the Access application itself names, so a spelling it never writes is deliberately absent. A consumer meeting one shows the
+    // token the wire sent rather than a meaning this library invented for it.
+    assert.equal(ACCESS_AUTHENTICATION_TYPES["PALM_VEIN"], undefined);
     assert.equal(ACCESS_AUTHENTICATION_TYPES[""], undefined);
   });
 

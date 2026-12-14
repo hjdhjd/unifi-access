@@ -21,9 +21,14 @@ by Homebridge (remote command through the hub)" - where [ACCESS\_DOORBELL\_REASO
 Rendering for a person is the whole of what this table is for: a protocol decision reads the token itself, and the token is what stays in anything
 machine-facing.
 
+The set is the controller's own credential vocabulary, read from the UniFi Access application rather than from the reference, which enumerates none of it:
+every token its system-log rules match on and its unlock-log builders write. Each meaning follows the application's own English rendering of the token where it
+has one, so `REX`, `REN`, and `REL` read as the request-to-exit, request-to-enter, and remote-release inputs its log strings name, and the wallet tokens name
+the wallet or device the pass was held in. `NACL` appears only on a failed unlock, which the application renders as a device error.
+
 Absence is a real answer, so there is no fallback row. A token outside the set below reads as absent and a consumer shows the spelling the wire sent rather
-than a meaning this library invented for it...the set is bounded by what captures have shown rather than by what the reference documents, which enumerates none
-of this vocabulary, so a row arrives here when a capture shows the spelling and never by speculation about what else a reader might report.
+than a meaning this library invented for it...a row arrives here when the application itself names the token, never by speculation about what else a reader
+might report.
 
 The keys are the uppercase spelling, which is what the webhook, the socket's `access.logs.add` frames, and the official system-logs endpoint all deliver. The
 socket's `access.logs.insights.add` frames spell the same vocabulary lowercase, so a consumer reading that one channel folds case before looking a token up.
